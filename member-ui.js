@@ -1,13 +1,19 @@
 'use strict';
 (() => {
   const $=id=>document.getElementById(id);
-  let state, order, pollTimer, wait=1500, deadline=0, restoring=false, qrValue='';
+  let state, order, orderOwner, pollTimer, wait=1500, deadline=0, restoring=false, qrValue='';
   const rpc=async(type,fields={})=>{
     const response=await chrome.runtime.sendMessage({type,...fields});
     if(!response?.ok) throw Error(response?.error || '操作失败');
     return response;
   };
   const showError=error=>{$('member-error').textContent=error.message;$('member-error').hidden=false;};
+  function clearOrder() {
+    clearTimeout(pollTimer);order=null;orderOwner=null;qrValue='';
+    $('member-order').hidden=true;
+    const canvas=$('member-qr');canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+  }
+  const orderLabel=value=>({created:'正在确认订单',pending_payment:'等待支付',paid:'支付成功，正在开通',license_issued:'会员已开通',closed:'订单已关闭',refunded:'订单已退款'}[value] || '订单状态未知');
   const run=fn=>async event=>{
     event.currentTarget.disabled=true;
     $('member-error').hidden=true;
@@ -29,6 +35,8 @@
   async function render() {
     state=await rpc('MEMBER_STATUS');
     if(state.status!=='signed_out') state.me=await rpc('MEMBER_ME').catch(()=>null);
+    const userId=state.userId || state.me?.user_id;
+    if(state.status==='signed_out' || orderOwner && userId && orderOwner!==userId) clearOrder();
     $('member-status').textContent=describe(state);
     const signed=state.status!=='signed_out';
     $('member-login').hidden=signed;
@@ -54,10 +62,11 @@
         const pending=(await rpc('MEMBER_PENDING_ORDER')).order;
         if(pending && ['created','pending_payment','paid'].includes(pending.state)) {
           order={orderId:pending.order_id};
+          orderOwner=userId;
           deadline=pending.expires_at || Date.now()+60000;
           if(pending.qr_content) drawQr(pending.qr_content);
           $('member-order').hidden=false;
-          $('member-order-status').textContent='订单状态：'+pending.state;
+          $('member-order-status').textContent=orderLabel(pending.state);
           clearTimeout(pollTimer);
           if(Date.now()<deadline) pollTimer=setTimeout(()=>checkOrder().catch(showError),wait);
         }
@@ -75,9 +84,10 @@
   }
   async function checkOrder() {
     if(!order) return;
+    const current=order;
     try {await readOrder();}
     catch(error) {
-      if(Date.now()<deadline) {
+      if(order===current && Date.now()<deadline) {
         wait=Math.min(wait*1.5,12000);
         pollTimer=setTimeout(()=>checkOrder().catch(showError),wait);
       }
@@ -85,12 +95,15 @@
     }
   }
   async function readOrder() {
-    let result=await rpc('MEMBER_ORDER_STATUS',{orderId:order.orderId});
-    if(result.state==='created') result=await rpc('MEMBER_ORDER_RECONCILE',{orderId:order.orderId});
+    const current=order;
+    let result=await rpc('MEMBER_ORDER_STATUS',{orderId:current.orderId});
+    if(order!==current) return;
+    if(result.state==='created') result=await rpc('MEMBER_ORDER_RECONCILE',{orderId:current.orderId});
+    if(order!==current) return;
     if(result.state==='pending_payment' && result.qr_content && result.qr_content!==qrValue) drawQr(result.qr_content);
-    $('member-order-status').textContent='订单状态：'+result.state;
+    $('member-order-status').textContent=orderLabel(result.state);
     if(result.state==='license_issued') {
-      clearTimeout(pollTimer);await rpc('MEMBER_PENDING_ORDER');order=null;$('member-order').hidden=true;await render();return;
+      clearTimeout(pollTimer);await rpc('MEMBER_PENDING_ORDER');if(order!==current) return;clearOrder();await render();return;
     }
     if(result.state==='pending_payment' && result.expires_at) deadline=result.expires_at;
     if(['closed','refunded'].includes(result.state) || Date.now()>=deadline) {clearTimeout(pollTimer);return;}
@@ -100,6 +113,7 @@
   async function purchase(channel) {
     clearTimeout(pollTimer);
     order=await rpc('MEMBER_ORDER',{channel});
+    orderOwner=state.userId || state.me?.user_id;
     deadline=order.expiresAt;wait=1500;
     drawQr(order.qrContent);
     $('member-order').hidden=false;
@@ -116,7 +130,7 @@
   $('member-order-close').onclick=run(async()=>{
     if(!order) return;
     await rpc('MEMBER_ORDER_CLOSE',{orderId:order.orderId});
-    clearTimeout(pollTimer);order=null;$('member-order').hidden=true;await render();
+    clearOrder();await render();
   });
   $('member-order-refresh').onclick=run(async()=>{clearTimeout(pollTimer);await checkOrder();});
   $('member-redeem').onclick=run(async()=>{await rpc('MEMBER_REDEEM',{code:$('member-redeem-code').value.trim()});$('member-redeem-code').value='';await render();});
@@ -129,7 +143,7 @@
     await rpc('MEMBER_DELETE',{code:$('member-delete-code').value});
     $('member-delete-code').value='';await render();
   });
-  $('member-logout').onclick=run(async()=>{await rpc('MEMBER_LOGOUT');clearTimeout(pollTimer);order=null;$('member-order').hidden=true;await render();});
+  $('member-logout').onclick=run(async()=>{await rpc('MEMBER_LOGOUT');clearOrder();await render();});
   $('member-panel').addEventListener('toggle',()=>{if($('member-panel').open) render().catch(showError);});
   window.addEventListener('unload',()=>clearTimeout(pollTimer));
   if(location.hash==='#member') $('member-panel').open=true;
