@@ -79,12 +79,22 @@ test('HTTP 管理员权限、登录、兑换和签名授权',async()=>{
       providerOrder:'mock-'+order.orderId,transactionId:'tx',amount:1,currency:'CNY',channel:'wechat',status:'paid'});
     const rejected=await fetch(base+'/api/payments/notify/mock',{method:'POST',headers:{'x-mock-signature':provider.sign(notification)},body:notification});
     assert.equal(rejected.status,400);
+    assert.equal((await fetch(base+'/api/payments/notify/mock',{method:'POST',headers:{'x-mock-signature':provider.sign(notification)},body:notification})).status,400);
     assert.equal((await call('/api/admin/payment-incidents')).status,401);
     const incidents=await call('/api/admin/payment-incidents',undefined,token);
     assert.equal(incidents.incidents[0].order_id,order.orderId);
     assert.equal(incidents.incidents[0].reason,'支付通知校验失败');
+    assert.equal(incidents.incidents[0].occurrences,2);
+    assert.equal(incidents.incidents.length,1);
+    assert.equal((await call('/api/admin/orders/%ZZ/reconcile',{},token)).status,400);
     assert.equal((await call('/api/admin/orders/'+order.orderId+'/reconcile',{},token)).state,'pending_payment');
     assert.equal((await call('/api/admin/orders/'+order.orderId+'/close',{},token)).state,'closed');
+    const sendCode=mailer.sendCode;
+    mailer.sendCode=async()=>{throw Error('private provider detail');};
+    const failedMail=await call('/api/auth/email/send',{email:'mail-failure@example.com'});
+    assert.equal(failedMail.status,503);
+    assert.equal(failedMail.error,'验证码发送失败，请稍后再试');
+    mailer.sendCode=sendCode;
   } finally {await new Promise(r=>server.close(r));db.close();}
 });
 

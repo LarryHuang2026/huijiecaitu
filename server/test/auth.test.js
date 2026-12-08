@@ -53,6 +53,18 @@ test('会话过期或伪造时不能使用',async()=>{
   } finally {db.close();}
 });
 
+test('验证码验证按来源 IP 限流并在窗口结束后恢复',()=>{
+  const db=openDatabase(':memory:');
+  const auth=createAuth({db,secret:'f'.repeat(32),verifyIpLimit:2,mailer:{async sendCode(){}}});
+  try {
+    auth.limitVerification('127.0.0.1',1000);
+    auth.limitVerification('127.0.0.1',1001);
+    assert.throws(()=>auth.limitVerification('127.0.0.1',1002),/验证过于频繁/);
+    auth.limitVerification('127.0.0.2',1002);
+    auth.limitVerification('127.0.0.1',601000);
+  } finally {db.close();}
+});
+
 test('设备上限允许管理会话解绑旧设备并绑定新设备', async () => {
   const db = openDatabase(':memory:');
   let code;

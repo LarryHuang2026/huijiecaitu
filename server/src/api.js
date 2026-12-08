@@ -1,5 +1,5 @@
 'use strict';
-const {BusinessError}=require('./errors');
+const {BusinessError,RateLimitError,ServiceError}=require('./errors');
 
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -76,6 +76,9 @@ function pageOptions(params) {
   };
   return {limit:parse('limit',1000,1,1000),offset:parse('offset',0,0,10000000)};
 }
+function decodePath(value) {
+  try {return decodeURIComponent(value);} catch {throw new BusinessError('请求路径无效');}
+}
 function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 'v1', offlineMs = 7 * 86400000, providerName = 'mock', trustedProxies = [], notifyResponse, features = ['shop_download'] }) {
   if (typeof adminToken !== 'string' || Buffer.byteLength(adminToken) < 32) throw new BusinessError('管理员令牌至少需要 32 字节');
   if (!privateKey || crypto.createPrivateKey(privateKey).asymmetricKeyType !== 'ed25519') throw new BusinessError('授权签名私钥无效');
@@ -103,9 +106,10 @@ function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 
     return {status:'active',license:{kid:keyId,...signPayload(payload,privateKey)}};
   }
   return http.createServer(async (req, res) => {
+    const requestId=crypto.randomUUID();
     const reply = (status, value) => {
       if (res.destroyed) return;
-      res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Request-Id':requestId});
       res.end(JSON.stringify(value));
     };
     try {
@@ -143,11 +147,11 @@ function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 
         if(method==='POST' && revoke) {
           const kind={licenses:'license',users:'user',tags:'tag'}[revoke[1]];
           if ((kind==='user') !== (revoke[3]==='revoke-all')) return reply(404,{error:'接口不存在'});
-          return reply(200,admin.revoke(kind,decodeURIComponent(revoke[2]),input.note));
+          return reply(200,admin.revoke(kind,decodePath(revoke[2]),input.note));
         }
         const adminOrder=/^\/api\/admin\/orders\/([^/]+)\/(reconcile|close)$/.exec(path);
         if(method==='POST' && adminOrder) {
-          const id=decodeURIComponent(adminOrder[1]);
+          const id=decodePath(adminOrder[1]);
           const order=db.prepare('SELECT user_id FROM orders WHERE order_id=?').get(id);
           if(!order?.user_id) return reply(404,{error:'订单不存在'});
           const result=adminOrder[2]==='reconcile'?await payments.reconcileOrder(order.user_id,id):await payments.closeOrder(order.user_id,id);
@@ -174,7 +178,7 @@ function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 
             rows=db.prepare('SELECT order_id,user_id,plan,amount,currency,channel,state,provider_order,transaction_id,created_at,updated_at,expires_at FROM orders ORDER BY created_at DESC,order_id DESC LIMIT ? OFFSET ?').all(limit+1,offset);
           } else if(path==='/api/admin/payment-incidents') {
             key='incidents';
-            rows=db.prepare('SELECT incident_id,order_id,created_at,reason FROM payment_incidents ORDER BY created_at DESC,incident_id DESC LIMIT ? OFFSET ?').all(limit+1,offset);
+            rows=db.prepare('SELECT incident_id,order_id,created_at,last_seen_at,occurrences,reason FROM payment_incidents ORDER BY last_seen_at DESC,incident_id DESC LIMIT ? OFFSET ?').all(limit+1,offset);
           } else {
             key='audit';
             rows=db.prepare('SELECT * FROM admin_audit ORDER BY created_at DESC,audit_id DESC LIMIT ? OFFSET ?').all(limit+1,offset);
@@ -193,13 +197,14 @@ function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 
         return reply(200,{ok:true});
       }
       if(method==='POST' && path==='/api/auth/email/verify') {
+        auth.limitVerification(clientAddress(req,proxies));
         if(!admin.deviceAllowed(input.device_id,input.email)) throw new BusinessError('设备授权与邮箱不匹配');
         return reply(200,auth.verify(input.email,input.code,input.device_id));
       }
       if(method==='POST' && path==='/api/payments/notify/'+providerName) {
         const result=await payments.notify(raw.toString('utf8'),req.headers);
         if(!notifyResponse) return reply(200,result);
-        res.writeHead(200,{'Content-Type':notifyResponse.contentType+'; charset=utf-8','Cache-Control':'no-store'});
+        res.writeHead(200,{'Content-Type':notifyResponse.contentType+'; charset=utf-8','Cache-Control':'no-store','X-Request-Id':requestId});
         res.end(notifyResponse.body);
         return;
       }
@@ -219,25 +224,30 @@ function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 
       if(method==='GET' && path==='/api/devices') return reply(200,{devices:db.prepare('SELECT device_id,bound_at,last_active_at FROM devices WHERE user_id=? AND revoked_at IS NULL').all(session.user_id)});
       if(method==='POST' && path==='/api/devices/bind') return reply(200,auth.bind(session));
       const device=/^\/api\/devices\/([^/]+)$/.exec(path);
-      if(method==='DELETE' && device) {auth.unbind(session,decodeURIComponent(device[1]));return reply(200,{ok:true});}
+      if(method==='DELETE' && device) {auth.unbind(session,decodePath(device[1]));return reply(200,{ok:true});}
       if(method==='POST' && path==='/api/orders') return reply(200,await payments.createOrder(session.user_id,input));
       const reconcile=/^\/api\/orders\/([^/]+)\/reconcile$/.exec(path);
-      if(method==='POST' && reconcile) return reply(200,await payments.reconcileOrder(session.user_id,decodeURIComponent(reconcile[1])));
+      if(method==='POST' && reconcile) return reply(200,await payments.reconcileOrder(session.user_id,decodePath(reconcile[1])));
       if(method==='GET' && path==='/api/orders/active') return reply(200,{order:payments.getActiveOrder(session.user_id) || null});
       const closeOrder=/^\/api\/orders\/([^/]+)\/close$/.exec(path);
-      if(method==='POST' && closeOrder) return reply(200,await payments.closeOrder(session.user_id,decodeURIComponent(closeOrder[1])));
+      if(method==='POST' && closeOrder) return reply(200,await payments.closeOrder(session.user_id,decodePath(closeOrder[1])));
       const order=/^\/api\/orders\/([^/]+)$/.exec(path);
       if(method==='GET' && order) {
-        const value=payments.getOrder(session.user_id,decodeURIComponent(order[1]));
+        const value=payments.getOrder(session.user_id,decodePath(order[1]));
         return value?reply(200,value):reply(404,{error:'订单不存在'});
       }
       if(method==='POST' && path==='/api/licenses/refresh') return reply(200,refresh(session));
       if(method==='POST' && path==='/api/licenses/redeem') {admin.redeem(session.user_id,input.code);return reply(200,refresh(session));}
       return reply(404,{error:'接口不存在'});
     } catch(e) {
-      if(e instanceof BusinessError) return reply(400,{error:e.message});
+      if(e instanceof BusinessError) return reply(e instanceof RateLimitError?429:400,{error:e.message});
+      if(e instanceof ServiceError) {
+        console.error(JSON.stringify({level:'error',event:'mail_delivery_failed',request_id:requestId}));
+        return reply(503,{error:e.message});
+      }
       const route=String(req.url || '').startsWith('/api/payments/notify/')?'payment_notify':String(req.url || '').startsWith('/api/admin/')?'admin':'public_api';
-      console.error(JSON.stringify({level:'error',event:'request_failed',method:req.method,route}));
+      const code=typeof e?.code==='string' && /^[A-Z0-9_]{1,48}$/.test(e.code)?e.code:'INTERNAL_ERROR';
+      console.error(JSON.stringify({level:'error',event:'request_failed',request_id:requestId,method:req.method,route,code}));
       reply(500,{error:'服务暂时不可用，请稍后重试'});
     }
   });

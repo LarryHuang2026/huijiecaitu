@@ -1,5 +1,5 @@
 'use strict';
-const {BusinessError}=require('./errors');
+const {BusinessError,RateLimitError,ServiceError}=require('./errors');
 
 const crypto = require('node:crypto');
 const { transaction } = require('./database');
@@ -18,19 +18,23 @@ function compare(a, b) {
   return crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 }
 
-function consumeLimit(db, bucket, now, limit, period) {
+function consumeLimit(db, bucket, now, limit, period, message='发送次数过多，请稍后再试') {
   const row = db.prepare('SELECT count,expires_at FROM rate_limits WHERE bucket=?').get(bucket);
-  if (row && row.expires_at > now && row.count >= limit) throw new BusinessError('发送次数过多，请稍后再试');
+  if (row && row.expires_at > now && row.count >= limit) throw new RateLimitError(message);
   if (!row || row.expires_at <= now) {
     db.prepare('INSERT INTO rate_limits VALUES (?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires_at=excluded.expires_at')
       .run(bucket, 1, now + period);
   } else db.prepare('UPDATE rate_limits SET count=count+1 WHERE bucket=?').run(bucket);
 }
 
-function createAuth({ db, secret, mailer, maxDevices = 2, dailyEmail = 10, dailyIp = 500, sessionMs = 30 * 86400000 }) {
+function createAuth({ db, secret, mailer, maxDevices = 2, dailyEmail = 10, dailyIp = 500, verifyIpLimit = 60, sessionMs = 30 * 86400000 }) {
   if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) throw new BusinessError('验证码密钥至少需要 32 字节');
   if (!Number.isSafeInteger(maxDevices) || maxDevices < 1) throw new BusinessError('设备上限无效');
-  if(!Number.isSafeInteger(dailyEmail) || dailyEmail<1 || !Number.isSafeInteger(dailyIp) || dailyIp<1) throw new BusinessError('验证码限额无效');
+  if(!Number.isSafeInteger(dailyEmail) || dailyEmail<1 || !Number.isSafeInteger(dailyIp) || dailyIp<1 || !Number.isSafeInteger(verifyIpLimit) || verifyIpLimit<1) throw new BusinessError('验证码限额无效');
+
+  function limitVerification(ip,now=Date.now()) {
+    return transaction(db,()=>consumeLimit(db,'verify_ip:'+keyed(secret,String(ip)),now,verifyIpLimit,600000,'验证码验证过于频繁，请稍后再试'));
+  }
 
   async function send(emailInput, ip, now = Date.now()) {
     const email = normalizeEmail(emailInput);
@@ -46,7 +50,8 @@ function createAuth({ db, secret, mailer, maxDevices = 2, dailyEmail = 10, daily
       db.prepare('INSERT INTO email_challenges (email,digest,expires_at,sent_at,attempts) VALUES (?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at,sent_at=excluded.sent_at,attempts=excluded.attempts,consumed_at=NULL')
         .run(email, digest, now + 600000, now, attempts);
     });
-    await mailer.sendCode(email, code);
+    try {await mailer.sendCode(email, code);}
+    catch {throw new ServiceError('验证码发送失败，请稍后再试');}
   }
 
   function verify(emailInput, code, deviceId, now = Date.now()) {
@@ -148,7 +153,7 @@ function createAuth({ db, secret, mailer, maxDevices = 2, dailyEmail = 10, daily
     });
   }
 
-  return { send, verify, authenticate, unbind, bind, deleteAccount, logout: (session, now = Date.now()) =>
+  return { send, verify, limitVerification, authenticate, unbind, bind, deleteAccount, logout: (session, now = Date.now()) =>
     db.prepare('UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL').run(now, session.token_hash) };
 }
 

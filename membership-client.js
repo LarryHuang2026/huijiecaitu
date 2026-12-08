@@ -18,7 +18,7 @@
         });
       } catch {const error=Error('无法连接授权服务，请稍后重试');error.network=true;throw error;}
       if(response.status>=500) {
-        const error=Error('无法连接授权服务，请稍后重试');
+        const error=Error(path==='/api/auth/email/send'?'验证码发送失败，请稍后再试':'无法连接授权服务，请稍后重试');
         error.network=true;
         error.status=response.status;
         throw error;

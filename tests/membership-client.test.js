@@ -91,3 +91,9 @@ test('未配置会员服务时不向任何域名发送邮箱',async()=>{
   await assert.rejects(client.command('MEMBER_SEND',{email:'user@example.com'}),/尚未配置/);
   assert.equal(calls,0);
 });
+
+test('发信服务异常时显示发信失败提示',async()=>{
+  const client=createClient({storage:memoryStorage(),config:{apiOrigin:'https://example.com',publicKeys:{}},
+    request:async()=>new Response('{}',{status:503})});
+  await assert.rejects(client.command('MEMBER_SEND',{email:'user@example.com'}),/验证码发送失败/);
+});

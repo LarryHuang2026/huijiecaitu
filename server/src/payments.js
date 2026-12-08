@@ -6,6 +6,7 @@ const {transaction}=require('./database');
 const {yearlyExpiry}=require('./licenses');
 const AMOUNT=9900;
 const CURRENCY='CNY';
+const CLOSE_GRACE_MS=5*60*1000;
 
 function createPayments({db,provider}) {
   let reconcileCursor=0;
@@ -56,7 +57,8 @@ function createPayments({db,provider}) {
       if(event && typeof event.orderId==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(event.orderId)) {
         const allowed=new Set(['支付通知校验失败','支付订单不匹配','支付事件冲突','退款交易不匹配','订单状态不允许收款']);
         const reason=error instanceof BusinessError && allowed.has(error.message)?error.message:'内部错误或渠道异常';
-        try {db.prepare('INSERT INTO payment_incidents VALUES (?,?,?,?)').run(crypto.randomUUID(),event.orderId,now,reason);}
+        const fingerprint=crypto.createHash('sha256').update(JSON.stringify([event.orderId,typeof event.eventId==='string'?event.eventId:'',reason])).digest('hex');
+        try {db.prepare('INSERT INTO payment_incidents (incident_id,order_id,created_at,reason,fingerprint,occurrences,last_seen_at) VALUES (?,?,?,?,?,1,?) ON CONFLICT(fingerprint) DO UPDATE SET occurrences=occurrences+1,last_seen_at=excluded.last_seen_at').run(crypto.randomUUID(),event.orderId,now,reason,fingerprint,now);}
         catch {console.error(JSON.stringify({level:'error',event:'payment_incident_record_failed'}));}
       }
       throw error;
@@ -174,7 +176,13 @@ function createPayments({db,provider}) {
     }
     for(const row of rows) {
       reconcileCursor=row.rowid;
-      try {await reconcileOrder(row.user_id,row.order_id,now);}
+      try {
+        const current=await reconcileOrder(row.user_id,row.order_id,now);
+        if(current?.state==='pending_payment' && Number.isSafeInteger(current.expires_at) &&
+           now-current.expires_at>=CLOSE_GRACE_MS && typeof provider.closeOrder==='function') {
+          await closeOrder(row.user_id,row.order_id,now);
+        }
+      }
       catch {console.error(JSON.stringify({level:'warn',event:'order_reconcile_failed',order_id:row.order_id}));}
     }
   }

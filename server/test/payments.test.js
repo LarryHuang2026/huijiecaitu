@@ -152,6 +152,33 @@ test('渠道确认订单已关闭时可重新创建订单',async()=>{
   } finally {db.close();}
 });
 
+test('过期订单先查单，只有渠道确认关闭后才能释放',async()=>{
+  const db=openDatabase(':memory:');
+  db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('u','a@example.com',1,1);
+  let orderData,closeStatus='unknown',closeCalls=0,paid=false;
+  const provider={merchantId:'m',async createOrder(order){orderData=order;return {providerOrder:'p-'+order.orderId,qrContent:'pay',expiresAt:1000};},
+    async lookupOrder(){return {...orderData,merchantId:'m',providerOrder:'p-'+orderData.orderId,status:paid?'paid':'pending_payment',eventId:'e',transactionId:'tx'};},
+    async closeOrder(){closeCalls++;return {status:closeStatus};}};
+  const pay=createPayments({db,provider});
+  try {
+    const order=await pay.createOrder('u',{plan:'yearly_99',channel:'wechat'},1);
+    await pay.reconcilePending(300999);
+    assert.equal(closeCalls,0);
+    await pay.reconcilePending(301000);
+    assert.equal(pay.getOrder('u',order.orderId).state,'pending_payment');
+    closeStatus='closed';
+    await pay.reconcilePending(301001);
+    assert.equal(pay.getOrder('u',order.orderId).state,'closed');
+    db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('v','b@example.com',1,1);
+    const paidOrder=await pay.createOrder('v',{plan:'yearly_99',channel:'wechat'},2);
+    paid=true;
+    const before=closeCalls;
+    await pay.reconcilePending(301002);
+    assert.equal(pay.getOrder('v',paidOrder.orderId).state,'license_issued');
+    assert.equal(closeCalls,before,'已支付订单不得进入关单');
+  } finally {db.close();}
+});
+
 test('相同通知 ID 的交易号冲突拒绝，重复回调不延长权益',async()=>{
   const db=openDatabase(':memory:');
   db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('u','a@example.com',1,1);

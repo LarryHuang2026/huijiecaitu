@@ -90,6 +90,14 @@ function openDatabase(path) {
   `);
   const pendingColumns=db.prepare('PRAGMA table_info(pending_grants)').all();
   if(!pendingColumns.some(column=>column.name==='required_email_hash')) db.exec('ALTER TABLE pending_grants ADD COLUMN required_email_hash TEXT');
+  const incidentColumns=db.prepare('PRAGMA table_info(payment_incidents)').all();
+  if(!incidentColumns.some(column=>column.name==='fingerprint')) db.exec('ALTER TABLE payment_incidents ADD COLUMN fingerprint TEXT');
+  if(!incidentColumns.some(column=>column.name==='occurrences')) db.exec('ALTER TABLE payment_incidents ADD COLUMN occurrences INTEGER NOT NULL DEFAULT 1');
+  if(!incidentColumns.some(column=>column.name==='last_seen_at')) {
+    db.exec('ALTER TABLE payment_incidents ADD COLUMN last_seen_at INTEGER');
+    db.exec('UPDATE payment_incidents SET last_seen_at=created_at WHERE last_seen_at IS NULL');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS payment_incident_fingerprint ON payment_incidents(fingerprint)');
   return db;
 }
 

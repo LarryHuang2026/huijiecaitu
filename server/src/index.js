@@ -19,7 +19,7 @@ function start(env=process.env) {
   const provider=paymentMode==='mock'?createMockProvider(env.MOCK_PAYMENT_SECRET):
     createAggregator({url:env.PAYMENT_GATEWAY_URL,merchantId:env.PAYMENT_MERCHANT_ID,secret:env.PAYMENT_SECRET,
       notifyUrl:env.PAYMENT_NOTIFY_URL,queryUrl:env.PAYMENT_QUERY_URL,closeUrl:env.PAYMENT_CLOSE_URL,signature:env.PAYMENT_SIGNATURE});
-  const auth=createAuth({db,secret:env.AUTH_HMAC_SECRET,mailer,maxDevices:Number(env.MAX_DEVICES || 2),dailyEmail:Number(env.EMAIL_DAILY_LIMIT || 10),dailyIp:Number(env.IP_DAILY_LIMIT || 500)});
+  const auth=createAuth({db,secret:env.AUTH_HMAC_SECRET,mailer,maxDevices:Number(env.MAX_DEVICES || 2),dailyEmail:Number(env.EMAIL_DAILY_LIMIT || 10),dailyIp:Number(env.IP_DAILY_LIMIT || 500),verifyIpLimit:Number(env.VERIFY_IP_LIMIT || 60)});
   const admin=createAdmin({db,secret:env.GRANT_HMAC_SECRET});
   const payments=createPayments({db,provider});
   const server=createApi({db,auth,admin,payments,adminToken:env.ADMIN_API_TOKEN,privateKey:env.LICENSE_PRIVATE_KEY,
