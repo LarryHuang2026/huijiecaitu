@@ -283,7 +283,28 @@ async function command(m, sender) {
 }
 function report(e, stage) { console.error(stage?'[绘界采图] '+stage:'[绘界采图]', e); }
 importScripts('list-worker.js','shop-worker.js');
+// Chromium keeps Location opaque to fetch(manual). Observe only redirect
+// responses to our own fetches, and keep no browsing history here.
+const imageRedirects=new Map();
+const extensionOrigin=chrome.runtime.getURL('').replace(/\/$/,'');
+const redirectCodes=new Set([301,302,303,307,308]);
+chrome.webRequest.onHeadersReceived.addListener(details=>{
+  if(details.initiator!==extensionOrigin || details.method!=='GET' || !redirectCodes.has(details.statusCode)) return;
+  const location=details.responseHeaders?.find(header=>header.name.toLowerCase()==='location')?.value;
+  if(!location || location.length>2048) return;
+  imageRedirects.delete(details.url);
+  imageRedirects.set(details.url,{location,at:details.timeStamp});
+  if(imageRedirects.size>64) imageRedirects.delete(imageRedirects.keys().next().value);
+},{urls:['http://*/*','https://*/*'],types:['xmlhttprequest']},['responseHeaders']);
+
 chrome.runtime.onMessage.addListener((m, sender, send) => {
+  if(m?.target==='image-redirect') {
+    if(sender.id!==chrome.runtime.id || sender.tab || sender.url!==chrome.runtime.getURL('offscreen.html')) return;
+    const row=imageRedirects.get(m.url);
+    const location=row && row.at>=m.startedAt && Date.now()-row.at<=2000 ? row.location : null;
+    send({location});
+    return;
+  }
   if (m?.target || typeof m?.type !== 'string' || sender.id !== chrome.runtime.id) return;
   const ui = [chrome.runtime.getURL('popup.html'), chrome.runtime.getURL('manager.html')].includes(sender.url?.split(/[?#]/)[0]);
   if (['COLLECT','CAPTURE_STATUS'].includes(m.type) ? !sender.tab : ['LIST_ATTACH','LIST_SCAN','LIST_HEARTBEAT','LIST_SHOP_ATTACH','LIST_SHOP_SCAN'].includes(m.type) ? !sender.tab || sender.frameId !== 0 || sender.documentLifecycle && sender.documentLifecycle !== 'active' : !ui) return;

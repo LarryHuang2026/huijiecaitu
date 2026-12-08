@@ -6,6 +6,7 @@
   "description": "点图收藏、批量编号与下载；支持从店铺商品列表收录主图及标题，导出 Excel。",
   "permissions": [
     "downloads",
+    "webRequest",
     "storage",
     "scripting",
     "offscreen",

@@ -70,9 +70,44 @@ function canFetchImage(url,sourceOrigin) {
   // can point elsewhere and cannot authorize a local request.
   return sourceOrigin===target.origin;
 }
+const redirectCodes=new Set([301,302,303,307,308]);
+const maxRedirects=4;
+async function redirectLocation(response,url,startedAt,signal) {
+  const location=response.headers.get('location');
+  if(location || response.type!=='opaqueredirect') return location;
+  // The headers event and the fetch response can be delivered in either order.
+  for(let attempt=0;attempt<5;attempt++) {
+    signal.throwIfAborted();
+    const answer=await chrome.runtime.sendMessage({target:'image-redirect',url,startedAt});
+    if(answer?.location) return answer.location;
+    await new Promise(resolve=>setTimeout(resolve,80));
+  }
+  return null;
+}
+async function fetchImage(url,deadline,sourceOrigin) {
+  const signal=AbortSignal.timeout(Math.max(1,Math.min(12000,deadline-Date.now())));
+  const visited=new Set();
+  let current=HuiCore.url(url);
+  for(let hop=0;hop<=maxRedirects;hop++) {
+    if(!current || !canFetchImage(current,sourceOrigin)) throw Error('已拒绝无效或跨站的本地图片地址');
+    if(visited.has(current)) throw Error('图片链接重复跳转');
+    visited.add(current);
+    const startedAt=Date.now();
+    const response=await fetch(current,{
+      credentials:'omit',referrerPolicy:'no-referrer',redirect:'manual',cache:'no-store',signal
+    });
+    if(response.type!=='opaqueredirect' && !redirectCodes.has(response.status)) return response;
+    const location=await redirectLocation(response,current,startedAt,signal);
+    await response.body?.cancel().catch(()=>{});
+    if(!location) throw Error('浏览器未提供图片跳转地址');
+    if(hop===maxRedirects) throw Error('图片跳转次数超过上限');
+    const next=HuiCore.url(location,current);
+    if(current.startsWith('https:') && next.startsWith('http:')) throw Error('图片跳转降级到不安全连接');
+    current=next;
+  }
+}
 async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceOrigin) {
-  if(!canFetchImage(url,sourceOrigin)) throw Error('已拒绝跨站的本地图片地址');
-  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(Math.max(1, Math.min(12000, fetchDeadline - Date.now()))), referrerPolicy: 'no-referrer', redirect:'error' });
+  const response=await fetchImage(url,fetchDeadline,sourceOrigin);
   const error = !response.ok ? 'HTTP ' + response.status
     : /^(?:text\/|application\/(?:json|xml|xhtml))/i.test(response.headers.get('content-type') || '') ? '服务器返回网页或文本，不是图片'
     : Number(response.headers.get('content-length')) > MAX_BYTES ? '文件超过 50 MB' : '';

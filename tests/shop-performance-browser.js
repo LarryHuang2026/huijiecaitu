@@ -164,7 +164,12 @@ async function gcFootprint(cdp) {
       const churn=()=>{
         banner.style.opacity=String((++frame%100)/100);
         banner.lastChild.textContent='Countdown '+frame;
-        tickers[frame%tickers.length].textContent='Countdown '+frame;
+        const ticker=tickers[frame%tickers.length];
+        ticker.textContent='Countdown '+frame;
+        ticker.classList.toggle('flash-current-price');
+        ticker.closest('[data-tooltip^="goodContainer-"]').classList.toggle('hover-card');
+        document.body.classList.toggle('toolbar-sticky');
+        document.querySelector('.mainContent').classList.toggle('shop-toolbar-open');
         banner.firstChild.setAttribute('aria-label','Promotion '+frame);
         requestAnimationFrame(churn);
       };

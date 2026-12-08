@@ -9,38 +9,43 @@
   let run;
   let pinned;
   let pinObserver;
-  const tick=450, rescanAfter=30000;
+  const tick=450, rescanAfter=30000, appearanceDelay=1500;
   const {visible,disabled,hasMoreLabel,hasNextLabel,markedMore,markedNext,unscopedControls,
     hit,scrollPorts,scrollPlan,controls,loadMore}=HuiShopPageControls;
   const isBlocked=()=>Boolean(document.querySelector('#captchacharacters,form[action*="validateCaptcha"],#challenge-form')) || /^(?:access denied|robot check|verify (?:that )?you are human|just a moment)[.!…]*$/i.test(document.title.trim());
-  function clearPin() {
-    pinned=null;
+  function disconnectPinObserver() {
     pinObserver?.disconnect();
     pinObserver=null;
   }
+  function clearPin() {
+    pinned=null;
+    disconnectPinObserver();
+  }
+  const ref=node=>node ? new WeakRef(node) : null;
   function livePin(readOnly=false) {
     if(!pinned) return null;
-    const {area,link,control,controlParent}=pinned;
-    if(link!==location.href || !area.grid.isConnected || !area.store?.isConnected || !area.boundary?.isConnected ||
-       area.grid.parentElement!==area.parent || !area.store.contains(area.boundary) || !area.boundary.contains(area.grid)) {
+    const {id,link,anchors,refs,method}=pinned;
+    const grid=refs.grid.deref(), store=refs.store.deref(), boundary=refs.boundary.deref(), parent=refs.parent?.deref();
+    if(link!==location.href || !grid?.isConnected || !store?.isConnected || !boundary?.isConnected ||
+       grid.parentElement!==parent || !store.contains(boundary) || !boundary.contains(grid)) {
       if(!readOnly) clearPin();
       return null;
     }
-    if(control && (!control.isConnected || control.parentElement!==controlParent)) {
-      if(readOnly) return {...pinned,control:null,controlParent:null};
-      pinned.control=null; pinned.controlParent=null;
-    }
-    return pinned;
+    const control=refs.control?.deref(), controlParent=refs.controlParent?.deref();
+    const validControl=control?.isConnected && control.parentElement===controlParent;
+    if(!readOnly && !validControl) refs.control=refs.controlParent=null;
+    return {id,link,anchors,area:{grid,store,boundary,parent,method},
+      control:validControl?control:null,controlParent:validControl?controlParent:null};
   }
   const watchPage=()=>HuiProduct.watchProducts(document,undefined,true);
   async function readSnapshot(watch, jobId, active=()=>true, detail=true, probe=false) {
-    const link=location.href, blocked=isBlocked(), revision=watch.revision(), assets=watch.assets();
+    const link=location.href, blocked=isBlocked(), revision=watch.revision(), assets=watch.assets(), appearance=watch.appearance();
     const current=()=>active() && link===location.href && revision===watch.revision();
     // Ownership changes cancel the read. Image readiness is checked again on the next pass.
     const snapshot=await HuiProduct.sliced(inspectSteps(link,blocked,jobId,detail,probe,watch.cache),current);
     if(!snapshot || !current()) return null;
     watch.scope(snapshot.area?.store || snapshot.area?.boundary || null);
-    return current()?{...snapshot,revision,assets,readAt:performance.now()}:null;
+    return current()?{...snapshot,revision,assets,appearance,readAt:performance.now()}:null;
   }
   function* inspectSteps(link, blocked, jobId, detail, probe, cache) {
     const loc=S.route(link);
@@ -131,20 +136,22 @@
       if(run.onScroll) window.removeEventListener('scroll',run.onScroll,true);
     }
     run=null;
-    clearPin();
+    disconnectPinObserver();
   }
   function pinTemu(r,d) {
     if(d.loc?.kind!=='temu' || !d.area?.store || !d.keys.size || !['known','structure'].includes(d.area.method) || !d.area.grid.isConnected) return;
     const {grid,store,boundary,method,parent}=d.area, old=livePin();
-    pinned={id:r.id,link:d.link,area:{grid,store,boundary,method,parent},
-      anchors:old?.anchors||new WeakMap(),control:old?.control,controlParent:old?.controlParent};
+    const prior=old?.id===r.id && old.area.grid===grid ? old : null;
+    pinned={id:r.id,link:d.link,method,anchors:prior?.anchors||new WeakMap(),
+      refs:{grid:ref(grid),store:ref(store),boundary:ref(boundary),parent:ref(parent),
+        control:ref(prior?.control),controlParent:ref(prior?.controlParent)}};
     for(const key of d.keys) {
       const card=d.anchors.get(key);
       if(card) pinned.anchors.set(card,key.slice('temu:'.length));
     }
     const c=d.control;
     if(loadMore(c)) {
-      pinned.control=c.node; pinned.controlParent=c.node.parentElement;
+      pinned.refs.control=ref(c.node); pinned.refs.controlParent=ref(c.node.parentElement);
     }
     if(!pinObserver) {
       pinObserver=new MutationObserver(()=>livePin());
@@ -159,7 +166,9 @@
     if(document.hidden) return pauseInBackground(r);
     try {
       let snapshot=r.snapshot;
-      if(!fresh(r,snapshot) || snapshot.assets!==r.watch.assets() || performance.now()>=r.auditAt) {
+      const nowOnPage=performance.now();
+      if(!fresh(r,snapshot) || snapshot.assets!==r.watch.assets() || nowOnPage>=r.auditAt ||
+         snapshot.appearance!==r.watch.appearance() && nowOnPage-snapshot.readAt>=appearanceDelay) {
         const audit=r.auditBeforeLeaving || performance.now()>=r.auditAt;
         if(audit) {
           r.watch.cache.reset();

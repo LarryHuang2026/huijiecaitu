@@ -75,6 +75,17 @@ function layout() {
     const plain=await t.wait(async()=>{const r=await popup.evaluate(layout);return r.width>=340&&r.everythingFits&&r.mainFits&&r;},'无任务弹窗首屏完整');
     assert.ok(plain.height<=360);
     await popup.close();
+    const alreadyOpen=await h.context.newPage();
+    await alreadyOpen.goto(base);
+    popup=await native();
+    const captureReady=page=>page.evaluate(()=>document.documentElement.classList.contains('click-image-extension-on'));
+    assert.equal(await captureReady(alreadyOpen),false);
+    await click(popup,'#enabled');
+    await t.wait(async()=>await captureReady(alreadyOpen) && await captureReady(source),'开启收藏后，两个已打开的标签可点图');
+    await click(popup,'#enabled');
+    await t.wait(async()=>!await captureReady(alreadyOpen) && !await captureReady(source),'关闭收藏后，两个标签同步退出收藏');
+    await alreadyOpen.close();
+    await popup.close();
 
     const shop='https://www.temu.com/mall.html?mall_id=123456789012345';
     const collection=shop+'&_bg_fs=1&sticky_type=3&scene_source=hniast&_x_sessn_id=test&refer_page_name=collect&refer_page_id=test&refer_page_sn=10033';

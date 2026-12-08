@@ -446,10 +446,22 @@
   const assetAttrs=new Set(['src','srcset','sizes','media','data-src','data-srcset','data-full','data-fullsrc',
     'data-original','data-original-src','data-large-image','data-lazy-src','data-a-dynamic-image','data-zoom-image']);
   const attrs=['class','id','data-image-role','alt','data-tooltip-title',...assetAttrs,'href','data-product-title','data-goods-title','data-goods-id','data-product-id','data-asin','data-tooltip','data-component-type','data-testid','data-role','hidden','inert','aria-hidden','data-sponsored','data-ad','aria-label','disabled','aria-disabled','aria-busy','aria-current','rel','title'];
+  const boundaryClasses=new Set(['mainContent','_3wENoqiV','_95LNXRuN','js-goods-list','s-main-slot','zg-item-immersion']);
+  const adClasses=new Set(['puis-sponsored-label-text','s-sponsored-label-text','AdHolder','_2QlTgZaA']);
+  function classMeaning(value,includeNoise) {
+    const classes=value.split(/\s+/);
+    return [
+      classes.filter(name=>boundaryClasses.has(name)).sort().join(' '),
+      classes.some(name=>adClasses.has(name)),
+      adRole.test(value),
+      includeNoise && L.assetNoise.test(value),
+      /recommend/i.test(value)
+    ].join('|');
+  }
   // Image/identity/structure changes matter. Animation styles, price text and
   // unrelated DOM do not restart an in-flight scan; periodic audit covers CSS.
   function watchProducts(doc, invalidate=()=>{}, pagingEnabled=false) {
-    let revision=0, assets=0, scope=null, base=doc.baseURI;
+    let revision=0, assets=0, appearance=0, scope=null, base=doc.baseURI;
     const cache=inventoryCache();
     const visual=pagingEnabled?mediaNodes+','+paging:mediaNodes;
     const textNodes=[adapters.temu.title,adapters.amazon.title,adapters.fixture.title,
@@ -457,7 +469,10 @@
     const structure=regions+','+productNodes;
     const boundaryMarkers=structure+','+otherStock+','+ad;
     const pathAttrs=new Set([...roles,'hidden','inert','aria-hidden','data-sponsored','data-ad','data-component-type']);
-    const identityAttrs=new Set(['class','id','data-image-role','alt']);
+    const identityAttrs=new Set(['id','data-image-role','alt']);
+    const dirtyCard=card=>{
+      for(let owner=card;owner;owner=owner.parentElement?.closest(productNodes)) cache.dirty(owner);
+    };
     const bump=()=>{revision++; invalidate();};
     function relevant(r, scoped) {
       const n=r.target.nodeType===3?r.target.parentElement:r.target;
@@ -476,12 +491,24 @@
       return false;
     }
     function process(records, scoped) {
-      let changed=false, imagesChanged=false;
+      let changed=false, imagesChanged=false, appearanceChanged=false;
       for(const record of records) {
         const node=record.target.nodeType===3?record.target.parentElement:record.target;
         if(!node) continue;
         if(!scoped && scope?.contains(node)) continue;
         const card=node.closest?.(productNodes);
+        if(record.attributeName==='class') {
+          const previous=classMeaning(record.oldValue || '',!card);
+          const current=classMeaning(node.getAttribute('class') || '',!card);
+          if(previous!==current) {
+            if(card) dirtyCard(card); else cache.reset();
+            changed=true;
+          } else if(card) {
+            dirtyCard(card);
+            appearanceChanged=true;
+          }
+          continue;
+        }
         if(card && record.type==='attributes' && assetAttrs.has(record.attributeName) &&
            node.matches('img,source,picture')) {
           cache.dirty(card);
@@ -496,7 +523,7 @@
         changed=true;
         if(card && card!==scope) {
           // Nested cards can affect the enclosing card's ownership checks.
-          for(let owner=card;owner;owner=owner.parentElement?.closest(productNodes)) cache.dirty(owner);
+          dirtyCard(card);
         } else {
           const nodes=record.type==='childList' && [...record.addedNodes,...record.removedNodes];
           if(nodes?.length && nodes.every(n=>n.matches?.(productNodes))) {
@@ -505,12 +532,13 @@
         }
       }
       if(imagesChanged) assets++;
+      if(appearanceChanged) appearance++;
       if(changed) bump();
-      else if(imagesChanged) invalidate();
+      else if(imagesChanged || appearanceChanged) invalidate();
     }
     const local=new MutationObserver(records=>process(records,true));
     const discovery=new MutationObserver(records=>process(records,false));
-    const settings={childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:attrs};
+    const settings={childList:true,characterData:true,subtree:true,attributes:true,attributeOldValue:true,attributeFilter:attrs};
     discovery.observe(doc,settings);
     const asset=e=>{
       const card=e.target.matches?.('img') && e.target.closest(productNodes);
@@ -527,13 +555,13 @@
       process(discovery.takeRecords(),false);
       return revision;
     }
-    return {revision:read, assets:()=>assets, cache, scope(node) {
+    return {revision:read, assets:()=>assets, appearance:()=>appearance, cache, scope(node) {
       if(scope===node) return;
       read(); local.disconnect(); scope=node;
       // Once a storefront is proven, observe its relevant attributes only.
       // Outside it, retain a structural sentinel for replacement/competition.
       discovery.disconnect();
-      discovery.observe(doc,scope?{childList:true,subtree:true,attributes:true,attributeFilter:[...new Set([...pathAttrs,'data-asin','data-goods-id','data-product-id','data-tooltip','href'])]}:settings);
+      discovery.observe(doc,scope?{childList:true,subtree:true,attributes:true,attributeOldValue:true,attributeFilter:[...new Set([...pathAttrs,'data-asin','data-goods-id','data-product-id','data-tooltip','href'])]}:settings);
       if(scope) local.observe(scope,settings);
     },stop() {
       local.disconnect(); discovery.disconnect(); scope=null;
