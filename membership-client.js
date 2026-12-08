@@ -9,6 +9,7 @@
       return task;
     };
     async function call(path,{method='GET',token,body}={}) {
+      if(!config.apiOrigin) throw Error('会员服务尚未配置，请联系管理员');
       let response;
       try {
         response=await request(new URL(path,config.apiOrigin),{

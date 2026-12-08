@@ -15,6 +15,7 @@
 - `LICENSE_PRIVATE_KEY`：Ed25519 PKCS#8 PEM，`LICENSE_KEY_ID` 为对应公钥编号。
 - `LICENSE_FEATURES`：逗号分隔的功能标识，默认 `shop_download`。独立产品部署时可配置为自己的功能列表。
 - `MAX_DEVICES`：设备上限，默认 2。
+- `EMAIL_DAILY_LIMIT`、`IP_DAILY_LIMIT`：验证码每日限额，默认分别为 10 和 500；反向代理配置错误会使多个用户共用代理的 IP 限额。
 - `OFFLINE_GRACE_DAYS`：离线授权天数，默认 7，最大 7。
 - `TRUSTED_PROXIES`：可信反向代理的 IP 地址，以逗号分隔。仅这些直接连接的地址可以提供 `X-Forwarded-For`；代理必须覆盖客户端提供的转发头。未设置时直接使用连接地址。
 - `MAIL_PROVIDER=http`、`MAIL_API_URL`、`MAIL_API_TOKEN`、`MAIL_FROM`：HTTPS 发信接口。请求为 JSON 的 `from`、`to`、`subject`、`text` 字段，需按实际邮件服务接口调整。
@@ -29,7 +30,7 @@
 
 确认 Node.js 24、持久化目录及端口后，以独立、低权限的服务账户运行服务，默认只监听 `127.0.0.1`。由现有 HTTPS 反向代理转发会员服务的 `/api/` 请求；代理必须覆盖客户端提供的转发头，并仅将它自己的地址加入 `TRUSTED_PROXIES`。根据服务器实际服务管理方式安全注入上面的环境变量，不要提交密钥或复制到扩展包，也不要把密钥写到命令行或日志。systemd 的 `Environment=` 和 `EnvironmentFile=` 可能通过管理接口暴露环境变量，仅限制配置文件权限不足以保护密钥；应先评估服务器上的本地访问权限和安全的凭据注入方式，再确定具体服务配置。
 
-确认配置后，使用 systemd 的配置检查和服务状态命令核对启动结果，先在隔离环境演练邮件、支付回调和恢复流程，再安排真实支付和发信的人工验收。SQLite 采用 WAL 模式；备份应通过 SQLite 在线备份机制或在停止服务后进行，不能只复制运行中的主数据库文件。验证备份可恢复后，再接入实际流量。
+确认配置后，使用 systemd 的配置检查和服务状态命令核对启动结果；`GET /healthz` 可检查服务与数据库连接，收到 SIGTERM 时服务等待当前请求和对账结束后关闭数据库。先在隔离环境演练邮件、支付回调和恢复流程，再安排真实支付和发信的人工验收。SQLite 采用 WAL 模式；备份应通过 SQLite 在线备份机制或在停止服务后进行，不能只复制运行中的主数据库文件。验证备份可恢复后，再接入实际流量。
 
 扩展的 `membership-config.js` 需要配置实际 API 来源及与私钥匹配的 Ed25519 SPKI 公钥。该文件只包含公钥；私钥和真实密钥绝不打包扩展。当前公钥为空，会员授权不可用于生产。
 
@@ -58,11 +59,15 @@ node server/scripts/admin.js pending beta
 node server/scripts/admin.js revoke-tag beta "内测结束"
 ```
 
-`grant` 的类型为 `email`、`user_id` 或 `device_id`，天数可用 `permanent`。CSV 列为 `identifier,type,plan,expires_in_days,note,tag`，`plan` 为 `admin_free`，空天数表示永久。单行错误独立返回。兑换码只在生成时返回，应通过安全渠道交付。
+`grant` 的类型为 `email`、`user_id` 或 `device_id`，天数可用 `permanent`。设备授权必须在 CLI 的标签参数后提供接收者邮箱，例如 `grant device_id 设备码 365 备注 beta user@example.com`；只有该邮箱完成验证码登录后才能绑定和领取，已绑定设备的邮箱也必须匹配。旧版本缺少邮箱约束的待领取设备授权不再生效，需要重新签发。CSV 列为 `identifier,type,plan,expires_in_days,note,tag`，设备授权行另需 `email` 列；`plan` 为 `admin_free`，空天数表示永久。单行错误独立返回。兑换码只在生成时返回，应通过安全渠道交付。
 
 用户、授权、待领取授权和审计查询默认每页最多 1000 条，响应中的 `next_offset` 非空时可继续查询。CLI 的 `users` 和 `audit` 接收 `offset limit`，`licenses` 和 `pending` 接收 `tag offset limit`（不筛选标签时传空字符串）。待领取记录不返回邮箱或设备标识的摘要，`expired` 标记其是否已过期。查询期间若有新记录插入，基于偏移量的页边界可能发生变化；需要完整导出时应在记录稳定时逐页核对。
 
 按用户吊销时，会同时取消该账号邮箱和设备对应的待领取授权，避免之后重新生效。按授权编号可以取消待领取授权；按标签吊销还会取消同标签的未使用兑换码。返回结果分别列出已吊销、已取消待领取授权和已取消兑换码的数量。
+
+管理员可用 `orders`、`incidents` 查询订单及已验证但未匹配的支付通知，用 `reconcile-order 订单号` 向渠道查单补发授权，用 `close-order 订单号` 请求渠道确认关闭。两者都不允许绕过渠道验证手动标记付款。建议在反向代理中限制 `/api/admin/` 的访问来源；管理员令牌仍须保密。设备待领取授权的有效期从管理员创建时开始计算。
+
+下单响应不明时不能单凭等待时间判定订单失败。服务会在支付适配器支持查单时定期核对未完成订单；关闭 `created` 或待支付订单必须得到渠道确认。实际支付商的“未找到”和关单语义需在接入时核实，不能把暂时查不到直接当作确认关闭。
 
 ## 验收与保留
 
@@ -75,3 +80,15 @@ node server/scripts/admin.js revoke-tag beta "内测结束"
 ## 构建扩展分发包
 
 用环境变量设置 `HUI_API_ORIGIN`、`HUI_LICENSE_PUBLIC_KEY`（base64url 编码的 Ed25519 SPKI）和可选的 `HUI_LICENSE_KEY_ID`，执行 `node scripts/build-extension.js /安全路径/huijie.zip`。脚本使用固定白名单，只打包扩展文件，拒绝非 HTTPS 的生产服务地址和无效公钥。使用本机 HTTP mock 时可追加 `--development`。它不会覆盖已有输出文件。
+
+## 签名密钥准备
+
+在安全目录生成密钥，不要放入仓库：
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out /安全目录/license-private.pem
+openssl pkey -in /安全目录/license-private.pem -pubout -outform DER | node -e "const chunks=[];process.stdin.on('data',x=>chunks.push(x));process.stdin.on('end',()=>process.stdout.write(Buffer.concat(chunks).toString('base64url')+'\\n'))"
+```
+
+第二条命令只输出公钥，可用于构建配置；私钥通过安全的服务端环境注入方式设置为 `LICENSE_PRIVATE_KEY`。轮换时使用新的密钥编号，先发布能识别新公钥的客户端并安排服务端切换，再按离线宽限期与旧版客户端的实际情况保留旧密钥；当前构建脚本一次只配置一个公钥，离线用户切换时需联网刷新，不支持无中断双密钥轮换。

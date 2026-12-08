@@ -1,4 +1,5 @@
 'use strict';
+const {BusinessError}=require('../errors');
 const crypto=require('node:crypto');
 const {compare}=require('../auth');
 
@@ -29,11 +30,13 @@ function createAggregator({url,merchantId,secret,notifyUrl,queryUrl,closeUrl,sig
          data.amount!==order.amount || data.currency!==order.currency || data.channel!==order.channel) {
         throw Error('支付渠道创建结果不匹配');
       }
+      if(data.status==='closed') return {status:'closed'};
       return {providerOrder:data.provider_order,qrContent:data.qr_content,expiresAt:data.expires_at};
     },
     async verifyNotification(raw,headers) {
-      if(!compare(sign(raw),headers['x-signature'])) throw Error('支付签名无效');
-      const data=JSON.parse(raw);
+      if(!compare(sign(raw),headers['x-signature'])) throw new BusinessError('支付签名无效');
+      let data;
+      try {data=JSON.parse(raw);} catch {throw new BusinessError('支付通知格式无效');}
       return {merchantId:data.merchant_id,eventId:data.event_id,orderId:data.order_id,
         providerOrder:data.provider_order,transactionId:data.transaction_id,amount:data.amount,
         currency:data.currency,channel:data.channel,status:data.status};
@@ -47,7 +50,7 @@ function createAggregator({url,merchantId,secret,notifyUrl,queryUrl,closeUrl,sig
   };
   if(closeUrl) api.closeOrder=async order=>{
     const data=await exchange(closeUrl,{order_id:order.orderId,provider_order:order.providerOrder});
-    if(data.merchant_id!==merchantId || data.order_id!==order.orderId || data.provider_order!==order.providerOrder) throw Error('渠道关单响应不匹配');
+    if(data.merchant_id!==merchantId || data.order_id!==order.orderId || (order.providerOrder && data.provider_order!==order.providerOrder)) throw Error('渠道关单响应不匹配');
     return {status:data.status};
   };
   return api;

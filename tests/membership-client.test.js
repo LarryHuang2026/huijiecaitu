@@ -84,3 +84,10 @@ test('设备管理会话过期后允许重新登录，短暂断网不丢失会�
   await client.command('MEMBER_LOGOUT');
   assert.equal(store.data.huiSession,undefined,'服务端已失效的会话可清除本地状态');
 });
+
+test('未配置会员服务时不向任何域名发送邮箱',async()=>{
+  let calls=0;
+  const client=createClient({storage:memoryStorage(),config:{apiOrigin:'',publicKeys:{}},request:async()=>{calls++;}});
+  await assert.rejects(client.command('MEMBER_SEND',{email:'user@example.com'}),/尚未配置/);
+  assert.equal(calls,0);
+});

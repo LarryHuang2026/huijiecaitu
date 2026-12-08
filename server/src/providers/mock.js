@@ -1,4 +1,5 @@
 'use strict';
+const {BusinessError}=require('../errors');
 const crypto=require('node:crypto');
 const {compare}=require('../auth');
 
@@ -16,8 +17,8 @@ function createMockProvider(secret) {
     async lookupOrder({orderId}) {return orders.get(orderId);},
     async closeOrder({orderId}) {if(orders.has(orderId)) orders.get(orderId).status='closed';return {status:'closed'};},
     async verifyNotification(raw,headers) {
-      if(!compare(sign(raw),headers['x-mock-signature'])) throw Error('支付签名无效');
-      return JSON.parse(raw);
+      if(!compare(sign(raw),headers['x-mock-signature'])) throw new BusinessError('支付签名无效');
+      try {return JSON.parse(raw);} catch {throw new BusinessError('支付通知格式无效');}
     },
     sign
   };

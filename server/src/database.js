@@ -67,6 +67,9 @@ function openDatabase(path) {
       event_id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(order_id),
       received_at INTEGER NOT NULL, status TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS payment_incidents (
+      incident_id TEXT PRIMARY KEY, order_id TEXT, created_at INTEGER NOT NULL, reason TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS redeem_codes (
       code_hash TEXT PRIMARY KEY, days INTEGER, tag TEXT, note TEXT,
       created_at INTEGER NOT NULL, redeemed_at INTEGER, redeemed_by TEXT REFERENCES users(user_id)
@@ -75,6 +78,7 @@ function openDatabase(path) {
       grant_id TEXT PRIMARY KEY, type TEXT NOT NULL, identifier_hash TEXT NOT NULL,
       days INTEGER, tag TEXT, note TEXT, created_at INTEGER NOT NULL, claimed_at INTEGER
     );
+    CREATE INDEX IF NOT EXISTS pending_grants_lookup ON pending_grants(type,identifier_hash) WHERE claimed_at IS NULL;
     CREATE TABLE IF NOT EXISTS admin_audit (
       audit_id TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,
@@ -84,6 +88,8 @@ function openDatabase(path) {
       note TEXT
     );
   `);
+  const pendingColumns=db.prepare('PRAGMA table_info(pending_grants)').all();
+  if(!pendingColumns.some(column=>column.name==='required_email_hash')) db.exec('ALTER TABLE pending_grants ADD COLUMN required_email_hash TEXT');
   return db;
 }
 

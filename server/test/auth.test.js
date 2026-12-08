@@ -14,15 +14,31 @@ test('验证码限流、错误次数、过期和一次性消费', async () => {
   await assert.rejects(auth.send('user@example.com', '127.0.0.1', 1000001), /频繁/);
   for (let i=0;i<5;i++) assert.throws(() => auth.verify('user@example.com', sent === '000000' ? '000001' : '000000', device, 1000010), /验证码/);
   assert.throws(() => auth.verify('user@example.com', sent, device, 1000011), /验证码/);
-  await auth.send('user@example.com', '127.0.0.1', 1060001);
-  assert.throws(() => auth.verify('user@example.com', sent, device, 1660001), /验证码/);
-  await auth.send('user@example.com', '127.0.0.1', 1720001);
-  const session = auth.verify('user@example.com', sent, device, 1720002);
-  assert.equal(auth.authenticate(session.token, 1720003).user_id, session.userId);
-  assert.throws(() => auth.verify('user@example.com', sent, device, 1720004), /验证码/);
-  auth.logout(auth.authenticate(session.token, 1720004), 1720005);
-  assert.throws(() => auth.authenticate(session.token, 1720006), /会话/);
+  await assert.rejects(auth.send('user@example.com', '127.0.0.1', 1060001), /尝试次数/);
+  await auth.send('user@example.com', '127.0.0.1', 1600001);
+  assert.throws(() => auth.verify('user@example.com', sent, device, 2200001), /验证码/);
+  await auth.send('user@example.com', '127.0.0.1', 2260001);
+  const session = auth.verify('user@example.com', sent, device, 2260002);
+  assert.equal(auth.authenticate(session.token, 2260003).user_id, session.userId);
+  assert.throws(() => auth.verify('user@example.com', sent, device, 2260004), /验证码/);
+  auth.logout(auth.authenticate(session.token, 2260004), 2260005);
+  assert.throws(() => auth.authenticate(session.token, 2260006), /会话/);
   db.close();
+});
+
+test('重发验证码保留未过期的错误次数，限额耗尽不覆盖原验证码',async()=>{
+  const db=openDatabase(':memory:');let code;
+  const auth=createAuth({db,secret:'e'.repeat(32),dailyEmail:2,mailer:{async sendCode(_,value){code=value;}}});
+  const device=crypto.randomUUID();
+  try {
+    await auth.send('x@example.com','ip',1000000);
+    const wrong=code==='000000'?'000001':'000000';
+    assert.throws(()=>auth.verify('x@example.com',wrong,device,1000001),/验证码/);
+    await auth.send('x@example.com','ip',1060001);
+    assert.equal(db.prepare('SELECT attempts FROM email_challenges').get().attempts,1);
+    await assert.rejects(auth.send('x@example.com','ip',1120001),/次数过多/);
+    assert.ok(auth.verify('x@example.com',code,device,1120002).token);
+  } finally {db.close();}
 });
 
 test('会话过期或伪造时不能使用',async()=>{

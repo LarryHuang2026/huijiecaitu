@@ -19,7 +19,7 @@ function start(env=process.env) {
   const provider=paymentMode==='mock'?createMockProvider(env.MOCK_PAYMENT_SECRET):
     createAggregator({url:env.PAYMENT_GATEWAY_URL,merchantId:env.PAYMENT_MERCHANT_ID,secret:env.PAYMENT_SECRET,
       notifyUrl:env.PAYMENT_NOTIFY_URL,queryUrl:env.PAYMENT_QUERY_URL,closeUrl:env.PAYMENT_CLOSE_URL,signature:env.PAYMENT_SIGNATURE});
-  const auth=createAuth({db,secret:env.AUTH_HMAC_SECRET,mailer,maxDevices:Number(env.MAX_DEVICES || 2)});
+  const auth=createAuth({db,secret:env.AUTH_HMAC_SECRET,mailer,maxDevices:Number(env.MAX_DEVICES || 2),dailyEmail:Number(env.EMAIL_DAILY_LIMIT || 10),dailyIp:Number(env.IP_DAILY_LIMIT || 500)});
   const admin=createAdmin({db,secret:env.GRANT_HMAC_SECRET});
   const payments=createPayments({db,provider});
   const server=createApi({db,auth,admin,payments,adminToken:env.ADMIN_API_TOKEN,privateKey:env.LICENSE_PRIVATE_KEY,
@@ -36,11 +36,29 @@ function start(env=process.env) {
     try {cleanup(db);} catch {console.error('定期数据清理失败');}
   },24*60*60*1000);
   retentionTimer.unref();
-  server.on('close',()=>clearInterval(retentionTimer));
+  let reconciling=null;
+  const reconciliationTimer=setInterval(()=>{
+    if(reconciling) return;
+    reconciling=payments.reconcilePending().catch(()=>console.error('订单对账任务失败')).finally(()=>{reconciling=null;});
+  },60000);
+  reconciliationTimer.unref();
+  server.on('close',()=>{clearInterval(retentionTimer);clearInterval(reconciliationTimer);});
   server.listen(port,env.HOST || '127.0.0.1',()=>console.log('会员服务已启动'));
-  return {server,db};
+  let shutdownPromise;
+  const shutdown=()=>shutdownPromise ||= (async()=>{
+    clearInterval(retentionTimer);clearInterval(reconciliationTimer);
+    await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+    if(reconciling) await reconciling;
+    db.close();
+  })();
+  return {server,db,shutdown};
 }
 if(require.main===module) {
-  try {start();} catch(error) {console.error('启动失败：'+error.message); process.exitCode=1;}
+  try {
+    const service=start();
+    for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>{
+      service.shutdown().catch(()=>{console.error('会员服务关闭失败');process.exitCode=1;});
+    });
+  } catch(error) {console.error('启动失败：'+error.message); process.exitCode=1;}
 }
 module.exports={start};

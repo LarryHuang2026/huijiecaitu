@@ -34,7 +34,7 @@ test('按用户吊销会取消其尚未领取的邮箱和设备授权',()=>{
   const db=openDatabase(':memory:'),admin=createAdmin({db,secret:'e'.repeat(32)});
   try {
     admin.addGrant({type:'email',identifier:'a@example.com'},100);
-    admin.addGrant({type:'device_id',identifier:'device-a'},101);
+    admin.addGrant({type:'device_id',identifier:'device-a',email:'a@example.com'},101);
     admin.addGrant({type:'email',identifier:'other@example.com'},102);
     db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('u','a@example.com',1,1);
     db.prepare('INSERT INTO devices VALUES (?,?,?,?,NULL)').run('device-a','u',1,1);
@@ -42,6 +42,24 @@ test('按用户吊销会取消其尚未领取的邮箱和设备授权',()=>{
     assert.deepEqual(admin.claimPending('u','a@example.com','device-a',104),[]);
     db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('other','other@example.com',1,1);
     assert.equal(admin.claimPending('other','other@example.com','device-other',105).length,1);
+  } finally {db.close();}
+});
+
+test('待领取设备授权必须匹配管理员指定邮箱',()=>{
+  const db=openDatabase(':memory:'),admin=createAdmin({db,secret:'g'.repeat(32)});
+  try {
+    assert.throws(()=>admin.addGrant({type:'device_id',identifier:'device'}),/邮箱/);
+    admin.addGrant({type:'device_id',identifier:'device',email:'owner@example.com'},1);
+    assert.equal(admin.deviceAllowed('device','attacker@example.com',2),false);
+    assert.equal(admin.deviceAllowed('device','owner@example.com',2),true);
+    db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('attacker','attacker@example.com',1,1);
+    db.prepare('INSERT INTO devices VALUES (?,?,?,?,NULL)').run('device','attacker',1,1);
+    assert.throws(()=>admin.addGrant({type:'device_id',identifier:'device',email:'owner@example.com'},2),/邮箱不匹配/);
+    assert.deepEqual(admin.claimPending('attacker','attacker@example.com','device',2),[]);
+    db.prepare('UPDATE devices SET revoked_at=? WHERE device_id=?').run(3,'device');
+    db.prepare('INSERT INTO users VALUES (?,?,?,?)').run('owner','owner@example.com',1,1);
+    db.prepare('UPDATE devices SET user_id=?,revoked_at=NULL WHERE device_id=?').run('owner','device');
+    assert.equal(admin.claimPending('owner','owner@example.com','device',4).length,1);
   } finally {db.close();}
 });
 

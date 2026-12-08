@@ -83,10 +83,10 @@
     ctx.fillStyle='#000';
     for(let y=0;y<count;y++) for(let x=0;x<count;x++) if(qr.isDark(y,x)) ctx.fillRect((x+border)*scale,(y+border)*scale,scale,scale);
   }
-  async function checkOrder() {
+  async function checkOrder(reconcile=false) {
     if(!order) return;
     const current=order;
-    try {await readOrder();}
+    try {await readOrder(reconcile);}
     catch(error) {
       if(order===current && Date.now()<deadline) {
         wait=Math.min(wait*1.5,12000);
@@ -95,11 +95,11 @@
       throw error;
     }
   }
-  async function readOrder() {
+  async function readOrder(reconcile=false) {
     const current=order;
     let result=await rpc('MEMBER_ORDER_STATUS',{orderId:current.orderId});
     if(order!==current) return;
-    if(result.state==='created') result=await rpc('MEMBER_ORDER_RECONCILE',{orderId:current.orderId});
+    if(result.state==='created' || reconcile && result.state==='pending_payment') result=await rpc('MEMBER_ORDER_RECONCILE',{orderId:current.orderId});
     if(order!==current) return;
     if(result.state==='pending_payment' && result.qr_content && result.qr_content!==qrValue) drawQr(result.qr_content);
     $('member-order-status').textContent=orderLabel(result.state);
@@ -130,10 +130,14 @@
     $('member-order-status').textContent='请扫码支付';
     pollTimer=setTimeout(()=>checkOrder().catch(showError),wait);
   }
-  $('member-send').onclick=run(()=>rpc('MEMBER_SEND',{email:$('member-email').value}));
+  $('member-send').onclick=run(async()=>{
+    const email=$('member-email').value.trim().toLowerCase();
+    await rpc('MEMBER_SEND',{email});
+    await chrome.storage.session.set({huiEmailDraft:{email,at:Date.now()}});
+  });
   $('member-login-button').onclick=run(async()=>{
     await rpc('MEMBER_LOGIN',{email:$('member-email').value,code:$('member-code').value});
-    $('member-code').value='';await render();
+    $('member-code').value='';await chrome.storage.session.remove('huiEmailDraft');await render();
   });
   $('member-alipay').onclick=run(()=>purchase('alipay'));
   $('member-wechat').onclick=run(()=>purchase('wechat'));
@@ -142,20 +146,29 @@
     await rpc('MEMBER_ORDER_CLOSE',{orderId:order.orderId});
     clearOrder();await render();
   });
-  $('member-order-refresh').onclick=run(async()=>{clearTimeout(pollTimer);await checkOrder();});
+  $('member-order-refresh').onclick=run(async()=>{clearTimeout(pollTimer);await checkOrder(true);});
   $('member-redeem').onclick=run(async()=>{await rpc('MEMBER_REDEEM',{code:$('member-redeem-code').value.trim()});$('member-redeem-code').value='';await render();});
   $('member-bind').onclick=run(async()=>{await rpc('MEMBER_BIND');await render();});
   $('member-copy').onclick=run(()=>navigator.clipboard.writeText(state.deviceId));
   $('member-refresh').onclick=run(async()=>{await rpc('MEMBER_REFRESH');await render();});
   $('member-delete-send').onclick=run(()=>rpc('MEMBER_SEND',{email:state.me?.email}));
   $('member-delete').onclick=run(async()=>{
-    if(!confirm('确认注销账号？会员授权和设备绑定将被删除。')) return;
-    await rpc('MEMBER_DELETE',{code:$('member-delete-code').value});
-    $('member-delete-code').value='';await render();
+    const button=$('member-delete');
+    if(button.dataset.confirm!=='yes') {
+      button.dataset.confirm='yes';button.textContent='再次点击确认注销';
+      setTimeout(()=>{button.dataset.confirm='';button.textContent='注销账号';},30000);
+      return;
+    }
+    try {await rpc('MEMBER_DELETE',{code:$('member-delete-code').value});$('member-delete-code').value='';await render();}
+    finally {button.dataset.confirm='';button.textContent='注销账号';}
   });
   $('member-logout').onclick=run(async()=>{await rpc('MEMBER_LOGOUT');clearOrder();await render();});
   $('member-panel').addEventListener('toggle',()=>{if($('member-panel').open) render().catch(showError);});
   window.addEventListener('unload',()=>clearTimeout(pollTimer));
+  chrome.storage.session.get('huiEmailDraft').then(({huiEmailDraft})=>{
+    if(huiEmailDraft && Date.now()-huiEmailDraft.at<600000 && !$('member-email').value) $('member-email').value=huiEmailDraft.email;
+    else if(huiEmailDraft && Date.now()-huiEmailDraft.at>=600000) chrome.storage.session.remove('huiEmailDraft');
+  }).catch(()=>{});
   if(location.hash==='#member') $('member-panel').open=true;
   render().catch(showError);
 })();
