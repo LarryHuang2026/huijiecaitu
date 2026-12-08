@@ -24,7 +24,7 @@ const shopSignal=(b)=>{
   const sh=b.flow.shop, pulse=shopHeartbeats.get(b.id);
   return pulse?.epoch===sh.epoch && pulse.page===sh.page ? Math.max(sh.lastSignal,pulse.at) : sh.lastSignal;
 };
-const shopScripts=['core.js','list-core.js','shop-core.js','list-products.js','shop-content.js'];
+const shopScripts=['core.js','list-core.js','shop-core.js','list-products.js','shop-page-controls.js','shop-content.js'];
 const connectionMoved='连接识别脚本时来源页已切换；请回原店铺分页后继续';
 const sourceClosed='来源标签已关闭；可重新打开原店铺继续';
 const sourceSuspended='浏览器已挂起来源标签；请切回原店铺标签后继续';

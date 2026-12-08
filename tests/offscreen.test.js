@@ -10,7 +10,7 @@ const script=fs.readFileSync(path.join(__dirname,'..','offscreen.js'),'utf8');
 function fixture({stall=false}={}) {
   const imgs=new Map(), decoded=[];
   let live=0, peak=0, closed=0, workers=0, terminated=0;
-  const context=vm.createContext({HuiCore,Blob,AbortSignal,setTimeout,clearTimeout,
+  const context=vm.createContext({HuiCore,Blob,URL,AbortSignal,setTimeout,clearTimeout,
     chrome:{runtime:{onMessage:{addListener(){}}}},
     fetch:async url=>new Response(imgs.get(url),{headers:{'content-type':'image/png'}}),
     Worker:class {

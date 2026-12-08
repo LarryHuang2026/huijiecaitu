@@ -23,12 +23,12 @@
 
 ## 运行
 
-在 PowerShell 中进入项目根目录（Node 22+，pnpm 11）。
+在 PowerShell 中进入项目根目录（Node 22.13+，pnpm 11）。
 
 ~~~powershell
 node --test tests/*.test.js
 # 安装项目指定版本的开发依赖，浏览器用例使用 Playwright：
-pnpm install --no-frozen-lockfile
+pnpm install --frozen-lockfile
 pnpm lint
 pnpm typecheck
 # 默认使用本机 Edge；用正式 Chrome 时设置：

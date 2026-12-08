@@ -2,10 +2,12 @@
 const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_PIXELS = 40 * 1000 * 1000;
 const MAX_EDGE = 16384;
+const FULL_DECODE_PIXELS = 16 * 1024 * 1024;
+const DECODE_SAMPLE_WIDTH = 1024;
 const blobs = new Map();
 let decoder, decodeQueue=Promise.resolve();
 const decodeError=()=>Error('图片解码等待超时，可重试');
-function decode(raw,deadline) {
+function decode(raw,deadline,resizeWidth) {
   const remaining=deadline-Date.now();
   if(remaining<=0) throw decodeError();
   const worker=decoder ||= new Worker('bitmap-worker.js');
@@ -15,13 +17,31 @@ function decode(raw,deadline) {
     const timer=setTimeout(()=>fail(decodeError()),Math.min(6000,remaining));
     worker.onmessage=({data})=>{cleanup(); if(data?.dimensions) resolve(data.dimensions); else reject(Error('图片损坏，无法解码'));};
     worker.onerror=worker.onmessageerror=()=>fail(Error('图片解码进程异常，可重试'));
-    try {worker.postMessage(raw);} catch(e) {fail(e);}
+    try {worker.postMessage(resizeWidth ? {raw,resizeWidth} : raw);} catch(e) {fail(e);}
   });
 }
-function verifyPixels(raw,deadline) {
-  const task=decodeQueue.then(()=>decode(raw,deadline));
+function verifyPixels(raw,deadline,resizeWidth) {
+  const task=decodeQueue.then(()=>decode(raw,deadline,resizeWidth));
   decodeQueue=task.catch(()=>{});
   return task;
+}
+async function verifiedImageSize(raw,deadline,[width,height],ext) {
+  if(width*height>FULL_DECODE_PIXELS) {
+    // A width-only resize keeps the decoded aspect ratio. Keep the original
+    // bytes and report the header size with the orientation observed by Chrome.
+    const [sampleWidth,sampleHeight]=await verifyPixels(raw,deadline,DECODE_SAMPLE_WIDTH);
+    if(sampleWidth===DECODE_SAMPLE_WIDTH) {
+      const upright=Math.abs(sampleHeight-DECODE_SAMPLE_WIDTH*height/width)<=1;
+      const rotated=ext==='jpg' && Math.abs(sampleHeight-DECODE_SAMPLE_WIDTH*width/height)<=1;
+      if(upright && (!rotated || width===height)) return [width,height];
+      if(rotated && !upright) return [height,width];
+    }
+  }
+  // Exact verification for small images and ambiguous scaled aspect ratios.
+  const [decodedWidth,decodedHeight]=await verifyPixels(raw,deadline);
+  if(decodedWidth===width && decodedHeight===height ||
+     ext==='jpg' && decodedWidth===height && decodedHeight===width) return [decodedWidth,decodedHeight];
+  throw Error('解码尺寸与文件头不一致');
 }
 function release(url) {
   if (!blobs.has(url)) return;
@@ -100,13 +120,7 @@ async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceO
     }
     if(dimensions[0]*dimensions[1]<=bestArea) return null;
   }
-  const [width,height]=await verifyPixels(raw,decodeDeadline);
-  const [headerWidth,headerHeight]=dimensions;
-  // JPEG orientation may rotate the decoded bitmap by 90 degrees.
-  if(!(width===headerWidth && height===headerHeight) &&
-     !(ext==='jpg' && width===headerHeight && height===headerWidth)) {
-    throw Error('解码尺寸与文件头不一致');
-  }
+  const [width,height]=await verifiedImageSize(raw,decodeDeadline,dimensions,ext);
   return { blob: new Blob([raw], { type: ext === 'jpg' ? 'image/jpeg' : 'image/png' }), width, height, ext };
 }
 async function bestImage(entry) {
