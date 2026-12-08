@@ -13,29 +13,61 @@
   const {visible,disabled,hasMoreLabel,hasNextLabel,markedMore,markedNext,unscopedControls,
     hit,scrollPorts,scrollPlan,controls,loadMore}=HuiShopPageControls;
   const isBlocked=()=>Boolean(document.querySelector('#captchacharacters,form[action*="validateCaptcha"],#challenge-form')) || /^(?:access denied|robot check|verify (?:that )?you are human|just a moment)[.!…]*$/i.test(document.title.trim());
-  function disconnectPinObserver() {
-    pinObserver?.disconnect();
-    pinObserver=null;
-  }
+  let pinPath=new Set(), pinAreaPath=new Set();
   function clearPin() {
     pinned=null;
-    disconnectPinObserver();
+    pinObserver?.disconnect();
+    pinObserver=null;
+    pinPath.clear();
+    pinAreaPath.clear();
   }
-  const ref=node=>node ? new WeakRef(node) : null;
+  function inspectPinChanges(records) {
+    if(!pinned) return;
+    const {control}=pinned;
+    let controlRemoved=false;
+    for(const record of records) for(const node of record.removedNodes) {
+      if(!pinPath.has(node)) continue;
+      if(control && !pinAreaPath.has(node)) {
+        pinned.control=null;
+        pinned.controlParent=null;
+        controlRemoved=true;
+        continue;
+      }
+      clearPin();
+      return;
+    }
+    if(controlRemoved) trackPin();
+  }
+  function trackPin() {
+    const areaPath=new Set();
+    for(let node=pinned.area.grid;node;node=node.parentNode) areaPath.add(node);
+    const path=new Set(areaPath);
+    for(let node=pinned.control;node && !path.has(node);node=node.parentNode) path.add(node);
+    pinAreaPath=areaPath;
+    if(pinObserver && path.size===pinPath.size && [...path].every(node=>pinPath.has(node))) return;
+    pinObserver?.disconnect();
+    pinPath=path;
+    pinObserver=new MutationObserver(inspectPinChanges);
+    // Watch only direct changes along the two paths, even while paused.
+    // This catches detach/reinsert in one turn without observing all cards.
+    for(const node of path) if(node.parentNode) pinObserver.observe(node.parentNode,{childList:true});
+  }
   function livePin(readOnly=false) {
     if(!pinned) return null;
-    const {id,link,anchors,refs,method}=pinned;
-    const grid=refs.grid.deref(), store=refs.store.deref(), boundary=refs.boundary.deref(), parent=refs.parent?.deref();
-    if(link!==location.href || !grid?.isConnected || !store?.isConnected || !boundary?.isConnected ||
-       grid.parentElement!==parent || !store.contains(boundary) || !boundary.contains(grid)) {
-      if(!readOnly) clearPin();
+    if(pinObserver) inspectPinChanges(pinObserver.takeRecords());
+    if(!pinned) return null;
+    const {area,link,control,controlParent}=pinned;
+    if(link!==location.href || !area.grid.isConnected || !area.store.isConnected || !area.boundary.isConnected ||
+       area.grid.parentElement!==area.parent || !area.store.contains(area.boundary) || !area.boundary.contains(area.grid)) {
+      clearPin();
       return null;
     }
-    const control=refs.control?.deref(), controlParent=refs.controlParent?.deref();
-    const validControl=control?.isConnected && control.parentElement===controlParent;
-    if(!readOnly && !validControl) refs.control=refs.controlParent=null;
-    return {id,link,anchors,area:{grid,store,boundary,parent,method},
-      control:validControl?control:null,controlParent:validControl?controlParent:null};
+    if(control && (!control.isConnected || control.parentElement!==controlParent)) {
+      pinned.control=null;
+      pinned.controlParent=null;
+      trackPin();
+    }
+    return readOnly ? {...pinned} : pinned;
   }
   const watchPage=()=>HuiProduct.watchProducts(document,undefined,true);
   async function readSnapshot(watch, jobId, active=()=>true, detail=true, probe=false) {
@@ -136,27 +168,23 @@
       if(run.onScroll) window.removeEventListener('scroll',run.onScroll,true);
     }
     run=null;
-    disconnectPinObserver();
+    livePin();
   }
   function pinTemu(r,d) {
     if(d.loc?.kind!=='temu' || !d.area?.store || !d.keys.size || !['known','structure'].includes(d.area.method) || !d.area.grid.isConnected) return;
     const {grid,store,boundary,method,parent}=d.area, old=livePin();
     const prior=old?.id===r.id && old.area.grid===grid ? old : null;
-    pinned={id:r.id,link:d.link,method,anchors:prior?.anchors||new WeakMap(),
-      refs:{grid:ref(grid),store:ref(store),boundary:ref(boundary),parent:ref(parent),
-        control:ref(prior?.control),controlParent:ref(prior?.controlParent)}};
+    pinned={id:r.id,link:d.link,area:{grid,store,boundary,method,parent},
+      anchors:prior?.anchors||new WeakMap(),control:prior?.control,controlParent:prior?.controlParent};
     for(const key of d.keys) {
       const card=d.anchors.get(key);
       if(card) pinned.anchors.set(card,key.slice('temu:'.length));
     }
     const c=d.control;
     if(loadMore(c)) {
-      pinned.refs.control=ref(c.node); pinned.refs.controlParent=ref(c.node.parentElement);
+      pinned.control=c.node; pinned.controlParent=c.node.parentElement;
     }
-    if(!pinObserver) {
-      pinObserver=new MutationObserver(()=>livePin());
-      pinObserver.observe(document,{subtree:true,childList:true});
-    }
+    trackPin();
   }
   const emit=(r,d,action,inputs=[],observed=[],checkpoint=null,issues=[])=>chrome.runtime.sendMessage({type:'LIST_SHOP_SCAN',id:r.id,epoch:r.epoch,version:S.version,link:d.link,blocked:d.blocked,inputs,observed,issues,unknown:d.unknown,action,next:d.control.url,area:!!d.area,diagnostic:d.diagnostic,checkpoint});
   const schedule=r=>{if(run===r) r.timer=setTimeout(()=>step(r),tick);};
@@ -186,7 +214,7 @@
             const link=location.href, blocked=isBlocked()||!S.route(link);
             const action=blocked?'blocked':now-r.unstableSince>=S.maxLoadingIdle?'timeout':'wait';
             const response=await emit(r,{link,blocked,control:{},unknown:false},action);
-            if(run!==r) return;
+            if(run!==r || r.backgroundPause) return;
             if(!response?.ok) throw Error(response?.error || '未收到后台扫描确认');
             if(!response.follow) return stop();
             if(response.recheck) {r.snapshot=null; return schedule(r);}
@@ -200,7 +228,9 @@
         r.snapshot=snapshot;
       }
       r.unstableSince=0;
-      const d=liveLayout(snapshot), now=Date.now(), keys=d.keys;
+      const control=snapshot.fullAudit && snapshot.area && ['next','end'].includes(snapshot.control.kind)
+        ? controls(snapshot.area,snapshot.loc) : snapshot.control;
+      const d=liveLayout(snapshot,control), now=Date.now(), keys=d.keys;
       const ports=d.area?scrollPorts(d.area.grid):[];
       if(r.anchorSnapshot!==snapshot.readAt || r.anchorDirty) {
         r.anchor=visibleAnchor(d,keys,ports); r.anchorSnapshot=snapshot.readAt; r.anchorDirty=false;

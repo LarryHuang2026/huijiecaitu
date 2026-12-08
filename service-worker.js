@@ -283,26 +283,42 @@ async function command(m, sender) {
 }
 function report(e, stage) { console.error(stage?'[绘界采图] '+stage:'[绘界采图]', e); }
 importScripts('list-worker.js','shop-worker.js');
-// Chromium keeps Location opaque to fetch(manual). Observe only redirect
-// responses to our own fetches, and keep no browsing history here.
+// Chromium keeps Location opaque to fetch(manual). Pair the header event
+// with a single in-flight request from the offscreen document.
 const imageRedirects=new Map();
 const extensionOrigin=chrome.runtime.getURL('').replace(/\/$/,'');
 const redirectCodes=new Set([301,302,303,307,308]);
+const imageFetchFilter={urls:['http://*/*','https://*/*'],types:['xmlhttprequest'],tabId:-1};
+chrome.webRequest.onBeforeRequest.addListener(details=>{
+  if(details.initiator!==extensionOrigin || details.method!=='GET') return;
+  const row=imageRedirects.get(details.url);
+  if(row && !row.requestId && row.expires>Date.now() &&
+     (!details.documentId || details.documentId===row.documentId)) row.requestId=details.requestId;
+},imageFetchFilter);
 chrome.webRequest.onHeadersReceived.addListener(details=>{
-  if(details.initiator!==extensionOrigin || details.method!=='GET' || !redirectCodes.has(details.statusCode)) return;
-  const location=details.responseHeaders?.find(header=>header.name.toLowerCase()==='location')?.value;
-  if(!location || location.length>2048) return;
-  imageRedirects.delete(details.url);
-  imageRedirects.set(details.url,{location,at:details.timeStamp});
-  if(imageRedirects.size>64) imageRedirects.delete(imageRedirects.keys().next().value);
-},{urls:['http://*/*','https://*/*'],types:['xmlhttprequest']},['responseHeaders']);
+  if(details.initiator!==extensionOrigin || !redirectCodes.has(details.statusCode)) return;
+  const row=imageRedirects.get(details.url);
+  if(!row || row.requestId!==details.requestId || row.expires<=Date.now()) return;
+  const locations=details.responseHeaders?.filter(header=>header.name.toLowerCase()==='location') || [];
+  if(locations.length===1 && locations[0].value?.length<=2048) row.location=locations[0].value;
+},imageFetchFilter,['responseHeaders']);
 
 chrome.runtime.onMessage.addListener((m, sender, send) => {
   if(m?.target==='image-redirect') {
     if(sender.id!==chrome.runtime.id || sender.tab || sender.url!==chrome.runtime.getURL('offscreen.html')) return;
+    if(m.op==='begin') {
+      const now=Date.now();
+      for(const [url,row] of imageRedirects) if(row.expires<=now) imageRedirects.delete(url);
+      if(!m.url || C.url(m.url)!==m.url || imageRedirects.has(m.url)) {send({}); return;}
+      const ticket=crypto.randomUUID();
+      imageRedirects.set(m.url,{ticket,documentId:sender.documentId,expires:now+13000});
+      send({ticket});
+      return;
+    }
     const row=imageRedirects.get(m.url);
-    const location=row && row.at>=m.startedAt && Date.now()-row.at<=2000 ? row.location : null;
-    send({location});
+    if(!row || row.ticket!==m.ticket || row.documentId!==sender.documentId) {send({}); return;}
+    if(m.op==='end') imageRedirects.delete(m.url);
+    send({location:m.op==='get' && row.expires>Date.now() ? row.location : null});
     return;
   }
   if (m?.target || typeof m?.type !== 'string' || sender.id !== chrome.runtime.id) return;

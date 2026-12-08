@@ -448,11 +448,12 @@
   const attrs=['class','id','data-image-role','alt','data-tooltip-title',...assetAttrs,'href','data-product-title','data-goods-title','data-goods-id','data-product-id','data-asin','data-tooltip','data-component-type','data-testid','data-role','hidden','inert','aria-hidden','data-sponsored','data-ad','aria-label','disabled','aria-disabled','aria-busy','aria-current','rel','title'];
   const boundaryClasses=new Set(['mainContent','_3wENoqiV','_95LNXRuN','js-goods-list','s-main-slot','zg-item-immersion']);
   const adClasses=new Set(['puis-sponsored-label-text','s-sponsored-label-text','AdHolder','_2QlTgZaA']);
-  function classMeaning(value,includeNoise) {
+  const pagingClasses=new Set(['s-pagination-strip','s-pagination-next','s-pagination-disabled','s-pagination-selected']);
+  function classMeaning(value,includeNoise,includePaging) {
     const classes=value.split(/\s+/);
     return [
       classes.filter(name=>boundaryClasses.has(name)).sort().join(' '),
-      classes.some(name=>adClasses.has(name)),
+      classes.filter(name=>adClasses.has(name) || includePaging && pagingClasses.has(name)).sort().join(' '),
       adRole.test(value),
       includeNoise && L.assetNoise.test(value),
       /recommend/i.test(value)
@@ -498,10 +499,14 @@
         if(!scoped && scope?.contains(node)) continue;
         const card=node.closest?.(productNodes);
         if(record.attributeName==='class') {
-          const previous=classMeaning(record.oldValue || '',!card);
-          const current=classMeaning(node.getAttribute('class') || '',!card);
+          const previous=classMeaning(record.oldValue || '',!card,pagingEnabled);
+          const current=classMeaning(node.getAttribute('class') || '',!card,pagingEnabled);
           if(previous!==current) {
-            if(card) dirtyCard(card); else cache.reset();
+            if(card) {
+              dirtyCard(card);
+              // A changed ancestor can alter ownership of nested cards too.
+              for(const child of node.querySelectorAll(productNodes)) cache.dirty(child);
+            } else cache.reset();
             changed=true;
           } else if(card) {
             dirtyCard(card);

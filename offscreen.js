@@ -55,7 +55,7 @@ function hold(blob) {
 function localHost(host) {
   const name=host.toLowerCase().replace(/\.$/,'');
   if(name.startsWith('[') || name==='localhost' || name.endsWith('.localhost') ||
-     name.endsWith('.local') || !name.includes('.')) return true;
+     /\.(?:local|lan|internal|home\.arpa)$/.test(name) || !name.includes('.')) return true;
   const ip=name.split('.');
   if(ip.length!==4 || ip.some(part=>!/^\d+$/.test(part))) return false;
   const [a,b]=ip.map(Number);
@@ -72,17 +72,65 @@ function canFetchImage(url,sourceOrigin) {
 }
 const redirectCodes=new Set([301,302,303,307,308]);
 const maxRedirects=4;
-async function redirectLocation(response,url,startedAt,signal) {
-  const location=response.headers.get('location');
-  if(location || response.type!=='opaqueredirect') return location;
-  // The headers event and the fetch response can be delivered in either order.
-  for(let attempt=0;attempt<5;attempt++) {
-    signal.throwIfAborted();
-    const answer=await chrome.runtime.sendMessage({target:'image-redirect',url,startedAt});
-    if(answer?.location) return answer.location;
-    await new Promise(resolve=>setTimeout(resolve,80));
+const redirectRequests=new Map();
+function waitFor(work,signal) {
+  if(signal.aborted) {
+    work.catch(()=>{});
+    return Promise.reject(signal.reason);
   }
-  return null;
+  return new Promise((resolve,reject)=>{
+    const abort=()=>reject(signal.reason);
+    signal.addEventListener('abort',abort,{once:true});
+    work.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
+  });
+}
+const redirectMessage=(op,url,ticket)=>chrome.runtime.sendMessage({target:'image-redirect',op,url,ticket});
+async function fetchRedirectStep(url,signal) {
+  // Only one request for a URL can own its redirect header at a time. Release
+  // as soon as headers are processed; response bodies may stream in parallel.
+  const previous=redirectRequests.get(url) || Promise.resolve();
+  let release;
+  const occupied=new Promise(resolve=>{release=resolve;});
+  const tail=previous.then(()=>occupied);
+  redirectRequests.set(url,tail);
+  let ticket;
+  try {
+    await waitFor(previous,signal);
+    // If Chrome withholds webRequest, a direct response remains usable; an
+    // opaque redirect must have an observed destination to be followed.
+    let setup;
+    try {
+      setup=redirectMessage('begin',url);
+      ticket=(await waitFor(setup,signal))?.ticket;
+    } catch(e) {
+      if(signal.aborted) {
+        setup?.then(value=>{if(value?.ticket) return redirectMessage('end',url,value.ticket);}).catch(()=>{});
+        throw e;
+      }
+    }
+    const response=await fetch(url,{
+      credentials:'omit',referrerPolicy:'no-referrer',redirect:'manual',cache:'no-store',signal
+    });
+    if(response.type!=='opaqueredirect' && !redirectCodes.has(response.status)) return {response};
+    try {
+      let location=response.headers.get('location');
+      if(!location && response.type==='opaqueredirect' && ticket) {
+        for(let attempt=0;attempt<5&&!location;attempt++) {
+          location=(await waitFor(redirectMessage('get',url,ticket),signal))?.location;
+          if(!location) await waitFor(new Promise(resolve=>setTimeout(resolve,80)),signal);
+        }
+      }
+      return {location};
+    } finally {
+      response.body?.cancel().catch(()=>{});
+    }
+  } finally {
+    try {
+      if(ticket) await waitFor(redirectMessage('end',url,ticket),signal);
+    } catch { /* The worker expires abandoned tickets. */ }
+    release();
+    tail.then(()=>{if(redirectRequests.get(url)===tail) redirectRequests.delete(url);});
+  }
 }
 async function fetchImage(url,deadline,sourceOrigin) {
   const signal=AbortSignal.timeout(Math.max(1,Math.min(12000,deadline-Date.now())));
@@ -92,17 +140,15 @@ async function fetchImage(url,deadline,sourceOrigin) {
     if(!current || !canFetchImage(current,sourceOrigin)) throw Error('已拒绝无效或跨站的本地图片地址');
     if(visited.has(current)) throw Error('图片链接重复跳转');
     visited.add(current);
-    const startedAt=Date.now();
-    const response=await fetch(current,{
-      credentials:'omit',referrerPolicy:'no-referrer',redirect:'manual',cache:'no-store',signal
-    });
-    if(response.type!=='opaqueredirect' && !redirectCodes.has(response.status)) return response;
-    const location=await redirectLocation(response,current,startedAt,signal);
-    await response.body?.cancel().catch(()=>{});
+    const {response,location}=await fetchRedirectStep(current,signal);
+    if(response) return response;
     if(!location) throw Error('浏览器未提供图片跳转地址');
     if(hop===maxRedirects) throw Error('图片跳转次数超过上限');
     const next=HuiCore.url(location,current);
+    if(!next) throw Error('图片跳转地址无效');
     if(current.startsWith('https:') && next.startsWith('http:')) throw Error('图片跳转降级到不安全连接');
+    const target=new URL(next);
+    if(localHost(target.hostname) && target.origin!==new URL(current).origin) throw Error('图片跳转指向其他本地来源');
     current=next;
   }
 }
