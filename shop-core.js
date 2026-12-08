@@ -17,7 +17,7 @@
       /^\d+$/.test(String(currentNumber).trim()) && Number(currentNumber)===n &&
       /^page/.test(route(url)?.key||'') && Boolean(next(current,url,[]));
   }
-  const tracking = /^(?:utm_\w+|ref(?:_\w+)?|qid|crid|sprefix|dib(?:_tag)?|ds|_x_sessn_id|_x_enter_scene_type|_bg_fs|refer_page_(?:name|id|sn|el_sn)|sticky_type)$/i;
+  const tracking = /^(?:utm_\w+|gclid|dclid|fbclid|msclkid|ttclid|ref(?:_\w+)?|qid|crid|sprefix|dib(?:_tag)?|ds|_x_sessn_id|_x_enter_scene_type|_bg_fs|refer_page_(?:name|id|sn|el_sn)|sticky_type)$/i;
   // This Temu storefront share link comes from the collection entry point.
   // Do not allow unknown scene_source values or accept it on other platforms.
   const isTracking=(kind,key,value)=>tracking.test(key) || kind==='temu' && key==='scene_source' && value==='hniast';

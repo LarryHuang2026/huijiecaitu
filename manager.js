@@ -197,7 +197,7 @@ function batchCard(b, details) {
     }
     else if (f.state === 'running') batch.append(el('p','最近扫描：' + (f.lastRecognized ?? 0) + ' 个符合条件的商品（含已入队项）。快速翻页可能漏收，建议等图片加载后再翻页。'));
   }
-  if (b.reviewRequired && !f) batch.append(el('p','旧版包含未核验的商品，请重新预览并新建批次。'));
+  if (b.reviewRequired && !f) batch.append(el('p',b.storageError || '旧版包含未核验的商品，请重新预览并新建批次。'));
   if (!collecting) batch.append(progress,scores);
   const unconfirmed=b.unconfirmed;
   if(unconfirmed) batch.append(el('p',unconfirmed+' 张图片提交未确认，暂不重复下载；请查看 Chrome 下载记录。'));

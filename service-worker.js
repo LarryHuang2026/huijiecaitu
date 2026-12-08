@@ -9,13 +9,10 @@ let creating;
 let running = false;
 let rerun = false;
 const live = new Set();
-const CAPTURE = 'huiCaptureEnabled';
 // Local state contains all batches; never deliver its old/new values to page frames.
 const captureReady = (async () => {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' });
-  const { enabled } = await chrome.storage.local.get('enabled');
-  await chrome.storage.session.set({ [CAPTURE]: enabled === true });
+  await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 })();
 captureReady.catch(e => console.error('[绘界采图] 无法初始化采集权限', e));
 
@@ -34,11 +31,22 @@ function markExportDirty(b) {
   b.exportDirty=true;
   b.exportRevision=(b.exportRevision||0)+1;
 }
-function countState(b) {
-  const counts = {};
-  for (const entry of b.entries) counts[entry.status] = (counts[entry.status] || 0) + 1;
-  return counts;
+const entrySummaries=new WeakMap();
+function entrySummary(b) {
+  const cached=entrySummaries.get(b.entries);
+  if(cached) return cached;
+  const counts={}, jobs=[];
+  let activeCount=0;
+  for(const entry of b.entries) {
+    counts[entry.status]=(counts[entry.status]||0)+1;
+    if(active(entry)) activeCount++;
+    if(active(entry)||entry.pendingSubmission) jobs.push(entry);
+  }
+  const summary={counts,activeCount,jobs};
+  if(Object.isFrozen(b.entries)) entrySummaries.set(b.entries,summary);
+  return summary;
 }
+const countState=b=>entrySummary(b).counts;
 async function ensureOffscreen() {
   if (creating) return creating;
   const url = chrome.runtime.getURL('offscreen.html');
@@ -92,8 +100,9 @@ async function submitFile(options,job) {
 function release(url) { if (url) return chrome.runtime.sendMessage({ target: 'offscreen', op: 'RELEASE', url }).catch(() => {}); }
 async function releaseTerminalBlob(id) {
   const [item] = await within(chrome.downloads.search({id}),4000,'下载清理查询超时');
-  if (!item || item.byExtensionId !== chrome.runtime.id || !['complete','interrupted'].includes(item.state)) return;
-  if (item.url.startsWith('blob:' + chrome.runtime.getURL(''))) await release(item.url);
+  if (!item || item.byExtensionId !== chrome.runtime.id) return false;
+  if (['complete','interrupted'].includes(item.state) && item.url.startsWith('blob:' + chrome.runtime.getURL(''))) await release(item.url);
+  return true;
 }
 function folder() {
   const d = new Date();
@@ -102,6 +111,10 @@ function folder() {
 }
 async function command(m, sender) {
   await captureReady;
+  if(m.type==='CAPTURE_STATUS') {
+    const {enabled}=await chrome.storage.local.get('enabled');
+    return {enabled:enabled===true};
+  }
   await listReady;
   if (m.type.startsWith('LIST_')) return listCommand(m,sender);
   if (m.type === 'COLLECT') return transaction((s, storage) => {
@@ -110,7 +123,7 @@ async function command(m, sender) {
     const image = C.capture(m.input, sender.url);
     if (!image) throw Error('未找到可收藏的图片链接');
     const index = s.items.findIndex(x => x.key === image.key);
-    const existing = index<0?null:s.editItems()[index];
+    const existing = index<0?null:s.editItem(index);
     if (existing) {
       existing.candidates = [...new Set([...existing.candidates, ...image.candidates])].slice(0,8);
       if (!existing.title && !existing.manualTitle && image.title) { existing.title = image.title; existing.titleSource = image.titleSource; }
@@ -150,12 +163,13 @@ async function command(m, sender) {
   if (m.type === 'ENABLE') {
     const enabled=m.enabled===true;
     await transaction(s=>{s.setEnabled(enabled); return changed();});
-    await chrome.storage.session.set({[CAPTURE]:enabled});
+    const tabs=await chrome.tabs.query({});
+    await Promise.allSettled(tabs.filter(tab=>tab.id!==undefined).map(tab=>
+      chrome.tabs.sendMessage(tab.id,{type:'CAPTURE_CHANGED',enabled})));
     return {};
   }
   if (m.type === 'EDIT') return transaction(s => {
-    const row = s.editItems().find(x => x.id === m.id);
-    if (!row) throw Error('收藏记录已移除');
+    const row=s.editItem(s.items.findIndex(x=>x.id===m.id));
     if (typeof m.number === 'string') row.number = m.number.slice(0,100);
     if (typeof m.title === 'string') { row.title = C.cleanTitle(m.title); row.manualTitle = true; row.titleSource = row.title ? '手动填写' : ''; }
     return changed();
@@ -232,7 +246,7 @@ importScripts('list-worker.js','shop-worker.js');
 chrome.runtime.onMessage.addListener((m, sender, send) => {
   if (m?.target || typeof m?.type !== 'string' || sender.id !== chrome.runtime.id) return;
   const ui = [chrome.runtime.getURL('popup.html'), chrome.runtime.getURL('manager.html')].includes(sender.url?.split(/[?#]/)[0]);
-  if (m.type === 'COLLECT' ? !sender.tab : ['LIST_ATTACH','LIST_SCAN','LIST_HEARTBEAT','LIST_SHOP_ATTACH','LIST_SHOP_SCAN'].includes(m.type) ? !sender.tab || sender.frameId !== 0 || sender.documentLifecycle && sender.documentLifecycle !== 'active' : !ui) return;
+  if (['COLLECT','CAPTURE_STATUS'].includes(m.type) ? !sender.tab : ['LIST_ATTACH','LIST_SCAN','LIST_HEARTBEAT','LIST_SHOP_ATTACH','LIST_SHOP_SCAN'].includes(m.type) ? !sender.tab || sender.frameId !== 0 || sender.documentLifecycle && sender.documentLifecycle !== 'active' : !ui) return;
   command(m, sender).then(value => send({ ok: true, ...value }), e => { report(e,m.type); send({ ok: false, error: e.message }); });
   return true;
 });
@@ -279,9 +293,19 @@ function settle(entry, item) {
   // same image twice. Only a terminal receipt (or missing receipt timeout) settles it.
   return C.resultOf(item, entry.path);
 }
+async function removeNumberCollision(job,item) {
+  if(job.workbook || item?.byExtensionId!==chrome.runtime.id || item.state!=='complete' ||
+     item.exists!==true || !job.blob || job.blob!==item.url || !job.path) return;
+  const suffix=item.filename?.match(/ \(\d+\)(?=\.[^.]+$)/);
+  if(!suffix || !C.matchesFile(item.filename.replace(/ \(\d+\)(?=\.[^.]+$)/,''),job.path)) return;
+  try {
+    await chrome.downloads.removeFile(item.id);
+    return '编号文件已存在，已移除本次自动改名的副本。请调整编号后再试';
+  } catch(e) {report(e,'清理自动改名副本');}
+}
 async function reconcile() {
-  const jobs = await transaction(s => result(s.batches.flatMap(b => [
-    ...b.entries.filter(e=>active(e)||e.pendingSubmission).map(e => ({ ...e, bid: b.id })),
+  const jobs = await transaction(s => result(s.batches.filter(b=>!b.storageError).flatMap(b => [
+    ...entrySummary(b).jobs.map(e => ({ ...e, bid: b.id })),
     ...(b.exportJob ? [{ ...b.exportJob, bid: b.id, workbook: true }] : [])
   ])));
   for (const job of jobs) {
@@ -295,6 +319,10 @@ async function reconcile() {
     const unknown=!item && job.status==='submitting' && Date.now()-job.updatedAt>45000;
     const outcome = unknown ? {status:'failed',error:'浏览器未确认该文件是否已提交；为避免重复保存，未自动重试'} :
       job.status === 'preparing' && !item ? { status: 'queued', error: '' } : settle(job, item);
+    if(outcome?.status==='failed') {
+      const collision=await removeNumberCollision(job,item);
+      if(collision) outcome.error=collision;
+    }
     const browserPending = item?.state === 'in_progress' && (item.paused === true || Date.now()-job.updatedAt>24*3600000);
     if (!outcome && (!item || job.downloadId === item.id && Boolean(job.browserPending)===browserPending)) continue;
     const blob = await transaction(s => {
@@ -483,11 +511,11 @@ async function tick() {
   const plans = await transaction(s => {
     const images = [];
     let exportBatch;
-    let capacity = CAP - s.batches.reduce((n,b) => n + b.entries.filter(active).length,0);
+    let capacity = CAP - s.batches.reduce((n,b) => n + (b.storageError ? 0 : entrySummary(b).activeCount),0);
     let canExport = !s.batches.some(x => active(x.exportJob||{}));
     for (let b of [...s.batches].reverse()) {
       if (b.reviewRequired) continue;
-      if (!b.paused && capacity > 0) {
+      if (!b.paused && capacity > 0 && entrySummary(b).counts.queued) {
         for (const [i,row] of b.entries.entries()) {
           if (capacity <= 0) break;
           if (row.status !== 'queued') continue;
@@ -500,7 +528,7 @@ async function tick() {
       }
       const counts = countState(b);
       // Automatically export once all files succeed. Incomplete batches can be explicitly exported.
-      const autoReady = b.flow ? b.flow.state === 'stopped' && !b.entries.some(active) && (b.paused || !counts.queued) : counts.done === b.entries.length;
+      const autoReady = b.flow ? b.flow.state === 'stopped' && !entrySummary(b).activeCount && (b.paused || !counts.queued) : counts.done === b.entries.length;
       const automatically = autoReady && counts.done > 0 && !b.exportError && (b.lastExport?.count !== counts.done || b.exportDirty);
       if (canExport && b.mode === 'image_title' && !b.exportJob && (b.exportRequested || automatically)) {
         b=s.editBatch(b);
@@ -536,9 +564,12 @@ chrome.alarms.onAlarm.addListener(a => { if (a.name === ALARM) { reconcileSavedW
 chrome.runtime.onInstalled.addListener(() => boot().catch(report));
 chrome.runtime.onStartup.addListener(() => boot().catch(report));
 chrome.downloads.onChanged.addListener(delta => {
-  if (delta.state?.current === 'complete' || delta.state?.current === 'interrupted') releaseTerminalBlob(delta.id).catch(report);
-  if (delta.exists?.current===false) reconcileSavedWorkbooks(delta.id);
-  if (delta.state || delta.filename || delta.exists || delta.paused) kick();
+  if(!(delta.state || delta.filename || delta.exists || delta.paused)) return;
+  releaseTerminalBlob(delta.id).then(owned=>{
+    if(!owned) return;
+    if(delta.exists?.current===false) reconcileSavedWorkbooks(delta.id);
+    kick();
+  }).catch(report);
 });
 chrome.downloads.onErased.addListener(id => { reconcileSavedWorkbooks(id); kick(); });
 boot().catch(report);

@@ -46,11 +46,19 @@ function createStateStore(storage) {
     const stored=await storage.get(keys);
     const records=index.batches.map(({id,count})=>{
       const meta=stored[batchKey(id)], entries=[];
-      if(meta?.id!==id) throw Error('批次存储不完整，未修改原记录');
+      let damaged=meta?.id!==id;
       for(let i=0;i<chunkCount(count);i++) {
         const rows=stored[chunkKey(id,i)];
-        if(!Array.isArray(rows) || rows.length!==Math.min(STATE_CHUNK,count-i*STATE_CHUNK)) throw Error('批次图片存储不完整，未修改原记录');
+        if(!Array.isArray(rows) || rows.length!==Math.min(STATE_CHUNK,count-i*STATE_CHUNK)) {
+          damaged=true;
+          continue;
+        }
         entries.push(...rows);
+      }
+      if(damaged) {
+        const message='批次存储不完整，现存记录仅可查看';
+        return {id,folder:meta?.folder || id,root:meta?.root,mode:meta?.mode,
+          entries,paused:true,reviewRequired:true,storageError:message};
       }
       return {...meta,entries};
     });
@@ -63,14 +71,23 @@ function createStateStore(storage) {
       const base=cache ||= freezeRecord(await load());
       let items=base.items, logs=base.logs, enabled=base.enabled;
       const batches=base.batches.slice();
-      const edits=new Map();
+      const edits=new Map(), editedItems=new Set();
       const s={batches,index:base.index,get items(){return items;},get logs(){return logs;},
-        editItems() { if(items===base.items) items=structuredClone(items); return items; },
+        editItems() { if(items===base.items) items=items.slice(); return items; },
+        editItem(i) {
+          if(!items[i]) throw Error('收藏记录已移除');
+          if(!editedItems.has(i)) {
+            this.editItems()[i]={...items[i]};
+            editedItems.add(i);
+          }
+          return items[i];
+        },
         replaceItems(rows) {items=rows;},
         editLogs() { if(logs===base.logs) logs=logs.slice(); return logs; },
         setEnabled(value) {enabled=value;},
         addBatch(b) {batches.unshift(b); edits.set(b.id,{b,new:true}); return b;},
         editBatch(b) {
+          if(b.storageError) throw Error(b.storageError);
           if(edits.has(b.id)) return edits.get(b.id).b;
           const i=batches.indexOf(b);
           if(i<0) throw Error('批次已变化');

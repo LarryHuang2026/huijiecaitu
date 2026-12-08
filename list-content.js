@@ -5,7 +5,7 @@
   if(globalThis.huiListListenerVersion===L.snapshotVersion) return;
   globalThis.huiListListenerVersion=L.snapshotVersion;
   let watchState, attachEpoch=0, hidden=false;
-  const auditMs=4000;
+  const auditMs=30000;
   const sameFields=(a,b)=>a===b || Boolean(a && b && a.length===b.length && a.every((v,i)=>v===b[i]));
   const sameRow=(a,b)=>a.productRevision===b.productRevision && a.pageUrl===b.pageUrl &&
     a.preview===b.preview && a.previewArea===b.previewArea && a.title===b.title && sameFields(a.candidates,b.candidates);
@@ -32,7 +32,7 @@
     try {
       const revision=watch.revision();
       const current=()=>active() && link===location.href && revision===watch.revision();
-      const inputs=loc && !blocked ? await HuiProduct.sliced(HuiProduct.scanSteps(document,link,loc,stats),current) : [];
+      const inputs=loc && !blocked ? await HuiProduct.sliced(HuiProduct.scanSteps(document,link,loc,stats,document,undefined,watch.cache),current) : [];
       if(!inputs || !current()) return null;
       return { version:L.snapshotVersion, link, inputs, blocked, stats };
     } catch (e) {
@@ -62,7 +62,7 @@
       if(watchState!==w) return;
       if(!data) {w.again=true; return;}
       if (!w.stale && await sameScan(data,w.snapshot,w)) return;
-      if (watchState!==w || data.link!==location.href) return;
+      if (watchState!==w || document.hidden || data.link!==location.href) return;
       const response=await chrome.runtime.sendMessage({type:'LIST_SCAN',id:w.id,lease:w.lease,...data});
       if (watchState!==w) return;
       if (!response?.ok || !response.follow) halt();
@@ -72,11 +72,11 @@
       if (watchState===w) { console.warn('[绘界采图] 连续扫描停止',e); halt(); }
     } finally { w.busy=false; if(w.again) {w.again=false; schedule(w);} }
   }
-  async function heartbeat(w) {
-    if(watchState!==w || w.pinging) return;
+  async function heartbeat(w, background=false) {
+    if(watchState!==w || w.pinging && !background) return;
     w.pinging=true;
     try {
-      const r=await chrome.runtime.sendMessage({type:'LIST_HEARTBEAT',id:w.id,lease:w.lease,link:location.href,version:L.snapshotVersion});
+      const r=await chrome.runtime.sendMessage({type:'LIST_HEARTBEAT',id:w.id,lease:w.lease,link:location.href,version:L.snapshotVersion,hidden:background});
       if(watchState===w && (!r?.ok || !r.follow)) halt();
     } catch { if(watchState===w) halt(); }
     finally {w.pinging=false;}
@@ -84,22 +84,25 @@
   function watch(id,lease) {
     if (hidden || watchState?.id===id && watchState.lease===lease) return;
     halt();
-    const w=watchState={id,lease,snapshot:null,url:location.href,lastHeartbeat:Date.now(),lastRetry:0,lastScan:0};
+    const w=watchState={id,lease,snapshot:null,url:location.href,lastHeartbeat:Date.now(),lastRetry:0,lastScan:0,lastAudit:Date.now()};
     w.observer=HuiProduct.watchProducts(document,()=>schedule(w));
     w.interval=setInterval(()=>{
       const now=Date.now();
       if(w.url!==location.href) {w.url=location.href; schedule(w);}
       if(w.stale && now-w.lastRetry>=3000) {w.lastRetry=now; schedule(w);}
-      if(now-w.lastScan>=auditMs) schedule(w);
+      if(now-w.lastAudit>=auditMs) {w.lastAudit=now; w.observer.cache.reset(); schedule(w);}
       if(now-w.lastHeartbeat>=30000) {w.lastHeartbeat=now; heartbeat(w);}
     },1000);
-    run(w);
+    if(document.hidden) heartbeat(w,true); else run(w);
   }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden && watchState) heartbeat(watchState,true);
+  });
   let preview;
   function previewPage() {
     if(preview) return preview;
     const watch=HuiProduct.watchProducts(document), link=location.href;
-    const deadline=performance.now()+3500;
+    const deadline=performance.now()+8000;
     preview=(async()=>{
       while(!hidden && location.href===link && performance.now()<deadline) {
         const data=await scan(watch,()=>!hidden && performance.now()<deadline);

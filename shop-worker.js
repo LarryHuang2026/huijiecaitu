@@ -417,25 +417,18 @@ async function shopCommand(m,sender) {
     const loc=shopLocation(b,m.link);
     if(m.blocked||!loc) return pause('遇到访问验证，或已离开原店铺分页；没有继续收录');
     if(m.version!==S.version||m.action==='error'||!Array.isArray(m.inputs)||!Array.isArray(m.observed)||!Array.isArray(m.issues)||typeof m.unknown!=='boolean') return pause('整店识别脚本执行失败，请刷新来源页后继续');
+    if(m.action==='background') return pause('来源标签在后台，扫描已暂停。请返回原店铺后继续。');
     const needsSession=!b.flow.tabSession;
-    b=s.editBatch(b); sh=b.flow.shop;
-    b.flow.tabSession ||= tabSession;
     const now=Date.now();
     shopHeartbeats.set(b.id,{epoch:sh.epoch,page:sh.page,at:now});
-    // Keep a durable liveness baseline across worker restarts, but don't
-    // rewrite the full queue/save state on each unchanged scan heartbeat.
-    let dirty=needsSession||now-sh.lastSignal>=30000;
     const waiting=m.area?'':waitingForShop;
-    if(b.flow.reason!==waiting) {b.flow.reason=waiting; dirty=true;}
     const pageUrl=S.pageUrl(m.link);
-    if(sh.pageUrl!==pageUrl) {sh.pageUrl=pageUrl; dirty=true;}
     const rows=m.area?L.rows(m.inputs,m.link).filter(row=>row.previewArea>0):[];
-    if(m.area && (rows.length||m.observed.length||m.issues.length||!sh.coverage||m.unknown&&!sh.coverage.unknown)) {
-      updateShopCoverage(sh,loc,rows,{...m,issues:m.issues.slice(0,L.limit).filter(x=>Array.isArray(x)&&x.length===2)}); dirty=true;
-    }
-    const coverage=sh.coverage;
+    const coverageChanged=m.area && (rows.length || m.observed.length || m.issues.length ||
+      !sh.coverage || m.unknown&&!sh.coverage.unknown);
+    let scan;
     if(m.diagnostic && ['none','page','container'].includes(m.diagnostic.scroll) && ['unknown','more','loading','next','end'].includes(m.diagnostic.control)) {
-      const scan={scroll:m.diagnostic.scroll,control:m.diagnostic.control,bottom:m.diagnostic.bottom===true};
+      scan={scroll:m.diagnostic.scroll,control:m.diagnostic.control,bottom:m.diagnostic.bottom===true};
       for(const k of ['association','waitingImage','unrecognizedImage','imageConflict','pendingPixels']) scan[k]=Math.max(0,Math.min(L.limit,Math.floor(Number(m.diagnostic[k])||0)));
       for(const k of ['moreClicks','moreNew']) scan[k]=Math.max(0,Math.min(L.limit,Math.floor(Number(m.diagnostic[k])||0)));
       if(['stuck','clipped'].includes(m.diagnostic.motion)) scan.motion=m.diagnostic.motion;
@@ -443,8 +436,25 @@ async function shopCommand(m,sender) {
       if(['rewind','retry-more'].includes(m.diagnostic.recovery)) scan.recovery=m.diagnostic.recovery;
       if(S.areaHints.includes(m.diagnostic.areaHint)) scan.areaHint=m.diagnostic.areaHint;
       if(S.controlHints.includes(m.diagnostic.controlHint)) scan.controlHint=m.diagnostic.controlHint;
-      if(JSON.stringify(scan)!==JSON.stringify(sh.scan)) {sh.scan=scan; dirty=true;}
     }
+    const scanChanged=scan && JSON.stringify(scan)!==JSON.stringify(sh.scan);
+    // A steady heartbeat has no persistent changes. Avoid copying coverage
+    // arrays just to acknowledge it or authorize another scroll.
+    if(!needsSession && now-sh.lastSignal<3800 && b.flow.reason===waiting && sh.pageUrl===pageUrl &&
+       !coverageChanged && !scanChanged && ['wait','scroll','more'].includes(m.action)) {
+      return result({follow:true,action:m.area?m.action:'wait'});
+    }
+    b=s.editBatch(b); sh=b.flow.shop;
+    b.flow.tabSession ||= tabSession;
+    let dirty=needsSession || now-sh.lastSignal>=30000;
+    if(b.flow.reason!==waiting) {b.flow.reason=waiting; dirty=true;}
+    if(sh.pageUrl!==pageUrl) {sh.pageUrl=pageUrl; dirty=true;}
+    if(coverageChanged) {
+      updateShopCoverage(sh,loc,rows,{...m,issues:m.issues.slice(0,L.limit).filter(x=>Array.isArray(x)&&x.length===2)});
+      dirty=true;
+    }
+    if(scanChanged) {sh.scan=scan; dirty=true;}
+    const coverage=sh.coverage;
     if(rows.length) {
       try {enqueueList(s,b,rows,loc);}
       catch(e) {return pause('无法分配编号：'+e.message);}

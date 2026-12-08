@@ -9,7 +9,7 @@
   let run;
   let pinned;
   let pinObserver;
-  const tick=450, rescanAfter=4000;
+  const tick=450, rescanAfter=30000;
   const visible=n=>!n.closest('[hidden],[inert],[aria-hidden="true"]') && n.getBoundingClientRect().width>0 && n.getBoundingClientRect().height>0 && getComputedStyle(n).visibility==='visible';
   const disabled=n=>n.matches(':disabled,.s-pagination-disabled') || !!n.closest('[aria-disabled="true"]');
   const cards='[data-tooltip^="goodContainer-"],[data-goods-id],[data-product-id],[data-asin]';
@@ -158,6 +158,8 @@
     const explicitNext=candidates.find(c=>c.kind==='next');
     if(explicitNext) candidates.push(...numbered.filter(x=>S.route(x.url).page!==S.route(explicitNext.url).page || S.route(x.url).key!==S.route(explicitNext.url).key));
     else if(!candidates.length) candidates.push(...numbered);
+    const nextActions=candidates.filter(c=>c.kind==='next');
+    if(nextActions.length===1 && candidates.every(c=>c.kind==='next' || loadMore(c))) return nextActions[0];
     if(candidates.length>1) return {kind:'unknown',hint:'ambiguous'};
     return candidates[0] || {kind:busy(area.grid)||busy(area.boundary)?'loading':'unknown'};
   }
@@ -185,25 +187,25 @@
   }
   const watchPage=()=>HuiProduct.watchProducts(document,undefined,true);
   async function readSnapshot(watch, jobId, active=()=>true, detail=true, probe=false) {
-    const link=location.href, blocked=isBlocked(), revision=watch.revision();
+    const link=location.href, blocked=isBlocked(), revision=watch.revision(), assets=watch.assets();
     const current=()=>active() && link===location.href && revision===watch.revision();
-    // Stop only between cards. Never publish a mixture of two DOM states.
-    const snapshot=await HuiProduct.sliced(inspectSteps(link,blocked,jobId,detail,probe),current);
+    // Ownership changes cancel the read. Image readiness is checked again on the next pass.
+    const snapshot=await HuiProduct.sliced(inspectSteps(link,blocked,jobId,detail,probe,watch.cache),current);
     if(!snapshot || !current()) return null;
     watch.scope(snapshot.area?.store || snapshot.area?.boundary || null);
-    return current()?{...snapshot,revision,readAt:performance.now()}:null;
+    return current()?{...snapshot,revision,assets,readAt:performance.now()}:null;
   }
-  function* inspectSteps(link, blocked, jobId, detail, probe) {
+  function* inspectSteps(link, blocked, jobId, detail, probe, cache) {
     const loc=S.route(link);
     const status={};
-    let area=loc&&!blocked?yield* HuiProduct.shopAreaSteps(document,loc.kind,status):null;
+    let area=loc&&!blocked?yield* HuiProduct.shopAreaSteps(document,loc.kind,status,cache):null;
     const prior=jobId?livePin(probe):null;
     let invalidatePin=!!prior && (prior.id!==jobId || blocked || ['ambiguous','conflict'].includes(status.areaHint) ||
         area && area.grid!==prior.area.grid);
     let control;
     if(loc?.kind==='temu' && (area ? !area.stock.cards.size : status.areaHint==='missing')) {
       // Even an exactly matching min-height grid is untrusted when empty.
-      area=prior && !invalidatePin ? yield* HuiProduct.retainedTemuAreaSteps(document,prior.area,prior.anchors,status) : null;
+      area=prior && !invalidatePin ? yield* HuiProduct.retainedTemuAreaSteps(document,prior.area,prior.anchors,status,cache) : null;
       if(area) {
         control=controls(area,loc);
         if(!area.stock.cards.size && (!loadMore(control) || control.node!==prior.control || control.node.parentElement!==prior.controlParent)) area=null;
@@ -217,7 +219,7 @@
       }
     }
     const stats={observed:new Set(),anchors:new Map(),issues:new Map(),unknown:false,mall:false,grids:0,cards:0,excluded:0,association:0,waitingImage:0,unrecognizedImage:0,imageConflict:0,pendingPixels:0,resolvedCards:0};
-    const inputs=area&&detail?yield* HuiProduct.scanSteps(document,link,L.route(link),stats,area.grid,area.stock):[];
+    const inputs=area&&detail?yield* HuiProduct.scanSteps(document,link,L.route(link),stats,area.grid,area.stock,cache):[];
     const rows=detail?(yield* L.rowSteps(inputs,link)).filter(row=>row.previewArea>0):[];
     const keys=new Set(rows.map(row=>row.key)), signatures=new Map();
     if(jobId && !probe) for(const input of inputs) {
@@ -282,6 +284,8 @@
       if(run.onScroll) window.removeEventListener('scroll',run.onScroll,true);
     }
     run=null;
+    pinObserver?.disconnect();
+    pinObserver=null;
   }
   function pinTemu(r,d) {
     if(d.loc?.kind!=='temu' || !d.area?.store || !d.keys.size || !['known','structure'].includes(d.area.method) || !d.area.grid.isConnected) return;
@@ -305,13 +309,18 @@
   const schedule=r=>{if(run===r) r.timer=setTimeout(()=>step(r),tick);};
   const fresh=(r,d)=>d && d.link===location.href && d.revision===r.watch.revision() && (!d.area || d.area.grid.isConnected && d.area.boundary.contains(d.area.grid));
   async function step(r) {
-    if(run!==r) return;
+    if(run!==r || r.backgroundPause) return;
+    if(document.hidden) return pauseInBackground(r);
     try {
       let snapshot=r.snapshot;
-      if(!fresh(r,snapshot) || performance.now()-snapshot.readAt>=rescanAfter) {
+      if(!fresh(r,snapshot) || snapshot.assets!==r.watch.assets() || performance.now()>=r.auditAt) {
+        if(performance.now()>=r.auditAt) {
+          r.watch.cache.reset();
+          r.auditAt=performance.now()+rescanAfter;
+        }
         r.snapshot=null;
-        snapshot=await readSnapshot(r.watch,r.id,()=>run===r);
-        if(run!==r) return;
+        snapshot=await readSnapshot(r.watch,r.id,()=>run===r && !r.backgroundPause);
+        if(run!==r || r.backgroundPause) return;
         if(!fresh(r,snapshot)) {
           // While the DOM is changing faster than a full check, don't click
           // or publish partial rows. Report an unconfirmed area if this persists.
@@ -393,6 +402,7 @@
       const count=keys.size;
       const age=now-r.start;
       let action=d.blocked||!d.loc?'blocked':S.decide({control:d.control.kind,bottom:d.scrolling.bottom,moreReady:gate==='ready',canScroll:!!d.scrolling.node && !stalled,rows:count||r.verified.size,unresolved,stable:document.readyState!=='loading',area:!!d.area,idle:now-r.progress,age,pressed:r.pressed,sinceScroll:now-(r.lastScroll||0)});
+      if(snapshot.assets!==r.watch.assets() && !['blocked','wait'].includes(action)) action='wait';
       const rewind=ports.filter(n=>n.scrollTop>4);
       if(action==='timeout' && d.area) {
         const recovery=S.recovery({age,control:d.control.kind,moreReady:gate==='ready',pressed:r.pressed,moreRetried:r.moreRetried,rewound:r.rewound,canRewind:rewind.length>0});
@@ -408,7 +418,7 @@
       const send=action!=='wait'||delta.length||newlyObserved.length||issueDelta.length||d.unknown&&!r.unknown||now-r.heartbeat>=4000;
       if(send) {
         const response=await emit(r,d,action,delta.map(x=>x.input),newlyObserved,anchor,issueDelta);
-        if(run!==r) return;
+        if(run!==r || r.backgroundPause) return;
         if(!response?.ok) throw Error(response?.error || '未收到后台扫描确认');
         if(!response.follow) return stop();
         if(response.recheck) {r.snapshot=null; return schedule(r);}
@@ -425,7 +435,7 @@
         if(changed) r.processed=snapshot.readAt;
         // A changed page invalidates authorization to act on this snapshot.
         // Re-read on the next tick rather than clicking a replaced control.
-        if(!fresh(r,snapshot) || isBlocked()) return schedule(r);
+        if(!fresh(r,snapshot) || snapshot.assets!==r.watch.assets() || isBlocked()) return schedule(r);
         if(response.action==='scroll' && d.scrolling.node?.isConnected) {
           const current=liveLayout(d), node=current.scrolling.node;
           if(node===d.scrolling.node) {
@@ -455,10 +465,25 @@
       if(run===r) {stop(); emit(r,{link:location.href,control:{},inputs:[]},'error').catch(()=>{});}
     }
   }
+  function pauseInBackground(r) {
+    if(r.backgroundPause) return;
+    r.backgroundPause=true;
+    emit(r,{link:location.href,blocked:false,control:{},unknown:false},'background')
+      .then(response=>{
+        if(run!==r) return;
+        if(response?.ok && !response.follow) stop();
+        else {r.backgroundPause=false; schedule(r);}
+      }).catch(()=>{
+        if(run===r) {r.backgroundPause=false; schedule(r);}
+      });
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden && run) pauseInBackground(run);
+  });
   function start({id,epoch,verified=[],pending=[],unknown=false,checkpoint}) {
     if(run?.id===id && run.epoch===epoch) return;
     stop();
-    run={id,epoch,checkpoint,watch:watchPage(),anchorDirty:true,uncertain:unknown||pending.length>0,unknown,pending:new Set(pending),start:Date.now(),progress:Date.now(),heartbeat:0,moreClicks:0,moreNew:0,verified:new Set(verified),seen:new Set([...verified,...pending]),rendered:new Set(),signatures:new Map(),issues:new Map()};
+    run={id,epoch,checkpoint,watch:watchPage(),auditAt:performance.now()+rescanAfter,anchorDirty:true,uncertain:unknown||pending.length>0,unknown,pending:new Set(pending),start:Date.now(),progress:Date.now(),heartbeat:0,moreClicks:0,moreNew:0,verified:new Set(verified),seen:new Set([...verified,...pending]),rendered:new Set(),signatures:new Map(),issues:new Map()};
     const r=run;
     r.onScroll=()=>{r.anchorDirty=true;};
     window.addEventListener('scroll',r.onScroll,true);
@@ -466,7 +491,7 @@
     r.timer=setTimeout(()=>step(r),0);
   }
   async function checkedPage(detail, probeId=null) {
-    const watch=watchPage(), link=location.href, deadline=performance.now()+2500;
+    const watch=watchPage(), link=location.href, deadline=performance.now()+6500;
     try {
       do {
         const d=await readSnapshot(watch,probeId,()=>performance.now()<deadline,detail,probeId!==null);

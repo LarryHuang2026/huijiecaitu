@@ -51,7 +51,7 @@ globalThis.HuiManagerView = (() => {
           highestNumber,anchorNumber,diagnostic:S.scanSummary(sh.scan),gaps,gapSample};
       }
     }
-    const value = {id:b.id,folder:b.folder,mode:b.mode,paused:b.paused,reviewRequired:b.reviewRequired,
+    const value = {id:b.id,folder:b.folder,mode:b.mode,paused:b.paused,reviewRequired:b.reviewRequired,storageError:b.storageError,
       progress:C.batchProgress(b),flow,retry,unconfirmed,browserPending,retryable,
       lastExport:b.lastExport && {path:b.lastExport.path,unavailable:b.lastExport.unavailable},exportError:b.exportError};
     // Stored batches are immutable; an edited batch has a different identity.

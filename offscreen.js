@@ -32,32 +32,80 @@ function hold(blob) {
   blobs.set(url, setTimeout(() => release(url), 15 * 60 * 1000));
   return url;
 }
-async function readImage(url, fetchDeadline, decodeDeadline) {
-  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(Math.max(1, Math.min(12000, fetchDeadline - Date.now()))), referrerPolicy: 'no-referrer' });
+function localHost(host) {
+  const name=host.toLowerCase().replace(/\.$/,'');
+  if(name.startsWith('[') || name==='localhost' || name.endsWith('.localhost') ||
+     name.endsWith('.local') || !name.includes('.')) return true;
+  const ip=name.split('.');
+  if(ip.length!==4 || ip.some(part=>!/^\d+$/.test(part))) return false;
+  const [a,b]=ip.map(Number);
+  return a===0 || a===10 || a===127 || a>=224 ||
+    a===100 && b>=64 && b<=127 || a===169 && b===254 ||
+    a===172 && b>=16 && b<=31 || a===192 && b===168 || a===198 && (b===18 || b===19);
+}
+function canFetchImage(url,pageUrl) {
+  const target=new URL(url);
+  if(!localHost(target.hostname)) return true;
+  // A user browsing a local gallery may download from that same local origin.
+  return Boolean(pageUrl && HuiCore.url(pageUrl) && new URL(pageUrl).origin===target.origin);
+}
+async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, pageUrl) {
+  if(!canFetchImage(url,pageUrl)) throw Error('已拒绝跨站的本地图片地址');
+  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(Math.max(1, Math.min(12000, fetchDeadline - Date.now()))), referrerPolicy: 'no-referrer', redirect:'error' });
   const error = !response.ok ? 'HTTP ' + response.status
     : /^(?:text\/|application\/(?:json|xml|xhtml))/i.test(response.headers.get('content-type') || '') ? '服务器返回网页或文本，不是图片'
     : Number(response.headers.get('content-length')) > MAX_BYTES ? '文件超过 50 MB' : '';
   if (error) { response.body?.cancel().catch(() => {}); throw Error(error); }
   if (!response.body) throw Error('图片响应为空');
   const reader = response.body.getReader();
-  const parts = []; let size = 0;
+  const parts=[];
+  const headerLimit=1048576;
+  let size=0, checked=0, dimensions, ext;
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > MAX_BYTES) throw Error('文件超过 50 MB');
+    while(true) {
+      const {value,done}=await reader.read();
+      if(done) break;
+      size+=value.length;
+      if(size>MAX_BYTES) throw Error('文件超过 50 MB');
       parts.push(value);
+      if(dimensions || size<24 || size<checked) continue;
+
+      const limit=Math.min(size,headerLimit);
+      const header=new Uint8Array(await new Blob(parts).slice(0,limit).arrayBuffer());
+      ext=HuiCore.imageExt(header);
+      if(!ext) throw Error('实际内容不是 JPG 或 PNG');
+      dimensions=HuiCore.imageDimensions(header,ext);
+      if(!dimensions || !dimensions[0] || !dimensions[1]) {
+        dimensions=null;
+        if(ext==='png' || limit===headerLimit) throw Error('无法核实 JPG / PNG 的像素尺寸');
+        checked=Math.min(headerLimit,limit*2);
+        continue;
+      }
+      if(dimensions.some(x=>x>MAX_EDGE) || dimensions[0]*dimensions[1]>MAX_PIXELS) {
+        throw Error('图片超出解码安全上限（单边 16384 像素或总计 4000 万像素）');
+      }
+      if(dimensions[0]*dimensions[1]<=bestArea) return null;
     }
-  } finally { reader.cancel().catch(() => {}); }
-  const raw = new Blob(parts);
-  const ext = HuiCore.imageExt(new Uint8Array(await raw.slice(0,24).arrayBuffer()));
-  if (!ext) throw Error('实际内容不是 JPG 或 PNG');
-  const header = new Uint8Array(await raw.slice(0,ext==='jpg'?1048576:24).arrayBuffer());
-  const dims=HuiCore.imageDimensions(header,ext);
-  if(!dims || !dims[0] || !dims[1]) throw Error('无法核实 JPG / PNG 的像素尺寸');
-  if(dims.some(x=>x>MAX_EDGE) || dims[0]*dims[1]>MAX_PIXELS) throw Error('图片超出解码安全上限（单边 16384 像素或总计 4000 万像素）');
+  } finally {reader.cancel().catch(()=>{});}
+  const raw=new Blob(parts);
+  // A short final chunk may complete a JPEG header before the next probe threshold.
+  if(!dimensions) {
+    const header=new Uint8Array(await raw.slice(0,headerLimit).arrayBuffer());
+    ext=HuiCore.imageExt(header);
+    dimensions=HuiCore.imageDimensions(header,ext);
+    if(!dimensions?.every(Boolean)) throw Error('无法核实 JPG / PNG 的像素尺寸');
+    if(dimensions.some(x=>x>MAX_EDGE) || dimensions[0]*dimensions[1]>MAX_PIXELS) {
+      throw Error('图片超出解码安全上限（单边 16384 像素或总计 4000 万像素）');
+    }
+    if(dimensions[0]*dimensions[1]<=bestArea) return null;
+  }
   const [width,height]=await verifyPixels(raw,decodeDeadline);
+  const [headerWidth,headerHeight]=dimensions;
+  // JPEG orientation may rotate the decoded bitmap by 90 degrees.
+  if(!(width===headerWidth && height===headerHeight) &&
+     !(ext==='jpg' && width===headerHeight && height===headerWidth)) {
+    throw Error('解码尺寸与文件头不一致');
+  }
   return { blob: new Blob([raw], { type: ext === 'jpg' ? 'image/jpeg' : 'image/png' }), width, height, ext };
 }
 async function bestImage(entry) {
@@ -65,7 +113,7 @@ async function bestImage(entry) {
   const errors = [];
   if (entry.pexelsOriginal) {
     try {
-      const result = await readImage(entry.pexelsOriginal, deadline, deadline);
+      const result = await readImage(entry.pexelsOriginal, deadline, deadline,0,entry.pageUrl);
       if (result.width * result.height < entry.previewArea) throw Error('原图候选小于网页预览');
       return { width: result.width, height: result.height, ext: result.ext, url: hold(result.blob), quality: 'Pexels 原图路径' };
     } catch (e) { errors.push('原图：' + e.message); }
@@ -78,8 +126,8 @@ async function bestImage(entry) {
     const url=alternatives[i], now=Date.now();
     const slice=Math.max(2500,Math.ceil((deadline-now)/(alternatives.length-i)));
     try {
-      const item=await readImage(url,Math.min(deadline,now+slice),deadline);
-      if (!best || item.width * item.height > best.width * best.height) best=item;
+      const item=await readImage(url,Math.min(deadline,now+slice),deadline,best ? best.width*best.height : 0,entry.pageUrl);
+      if(item) best=item;
     } catch (e) { errors.push(new URL(url).hostname + '：' + e.message); }
   }
   if (best && (!entry.pexelsOriginal || best.width * best.height > entry.previewArea && entry.previewArea > 0)) {

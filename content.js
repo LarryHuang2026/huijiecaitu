@@ -10,16 +10,19 @@
   let timer;
   let gesture, picked;
   const toggle = value => { gesture=picked=null; enabled = value === true; document.documentElement?.classList.toggle('click-image-extension-on', enabled); };
-  chrome.storage.session.onChanged.addListener(changes => {
-    if (changes.huiCaptureEnabled) { revision++; toggle(changes.huiCaptureEnabled.newValue); }
+  chrome.runtime.onMessage.addListener((message,sender)=>{
+    if(message?.type!=='CAPTURE_CHANGED' || sender.id!==chrome.runtime.id || sender.tab) return;
+    revision++;
+    toggle(message.enabled);
   });
-  chrome.storage.session.get('huiCaptureEnabled').then(s => { if (!revision) toggle(s.huiCaptureEnabled); }).catch(() => {});
+  chrome.runtime.sendMessage({type:'CAPTURE_STATUS'})
+    .then(response=>{ if(!revision) toggle(response?.enabled); }).catch(()=>{});
   const isEl = node => node?.nodeType === 1;
   const background = node => getComputedStyle(node).backgroundImage.match(/^url\((?:"([^"]+)"|'([^']+)'|([^)]*))\)$/i)?.slice(1).find(Boolean) || '';
   const largeEnough = node => { const r = node.getBoundingClientRect(); return r.width >= 40 && r.height >= 40; };
   const isImage = node => node.tagName === 'IMG' && largeEnough(node);
   const safeBg = node => !/^(HTML|BODY|MAIN|SECTION|ARTICLE|BUTTON)$/i.test(node.tagName) && largeEnough(node) && background(node);
-  const noHit = 'svg,canvas,video,h1,h2,h3,h4,p';
+  const noHit = 'svg,canvas,video';
   function hit(event) {
     const target = event.composedPath().find(isEl);
     if (!target || target.closest(control + ',#click-image-extension-notice') || target.closest(noHit)) return null;

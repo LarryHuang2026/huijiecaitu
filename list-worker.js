@@ -12,7 +12,7 @@ function suspendFlow(s,b,reason,state='paused') {
   Object.assign(b.flow,{ state,reason }); b.paused=true; log(s,reason,b);
   return b;
 }
-const listMessage = (tabId,type,payload={}) => shopDeadline(chrome.tabs.sendMessage(tabId,{type,...payload},{frameId:0}).then(value=>({value}),()=>null),5000).then(reply=>reply?.value);
+const listMessage = (tabId,type,payload={}) => shopDeadline(chrome.tabs.sendMessage(tabId,{type,...payload},{frameId:0}).then(value=>({value}),()=>null),type==='LIST_SNAPSHOT'?10000:5000).then(reply=>reply?.value);
 const tellTab = (tabId,id,lease,stop=false) => listMessage(tabId,'LIST_WATCH_V2',{id,lease,stop});
 const sameListDocument=(tab,link)=>Boolean(tab?.url && !tab.discarded && !tab.pendingUrl && C.url(link)===C.url(tab.url));
 async function expireLists() {
@@ -36,11 +36,11 @@ function collectList(s,rows) {
     if(old) {
       if(L.legacyProduct(old)) {
         const edits=old.manualTitle?{title:old.title,titleSource:old.titleSource}:{};
-        Object.assign(s.editItems()[i],row,edits);
+        Object.assign(s.editItem(i),row,edits);
         count++;
         continue;
       }
-      if(!old.title && !old.manualTitle && row.title) Object.assign(s.editItems()[i],{title:row.title,titleSource:row.titleSource});
+      if(!old.title && !old.manualTitle && row.title) Object.assign(s.editItem(i),{title:row.title,titleSource:row.titleSource});
       continue;
     }
     if(s.items.length>=5000) continue;
@@ -132,7 +132,9 @@ async function listCommand(m,sender) {
       if(!b || b.id!==m.id || b.flow.shop || b.flow.listLease!==m.lease) return result({follow:false});
       if(C.url(sender.url)!==C.url(m.link) || !sameListDocument(await chrome.tabs.get(tabId).catch(()=>null),m.link)) return result({follow:true,stale:true});
       const loc=L.route(m.link);
-      if(m.blocked || loc?.scope!==b.flow.scope) {
+      if(m.type==='LIST_HEARTBEAT' && m.hidden===true) {
+        suspendFlow(s,b,'来源标签在后台，扫描已暂停。请返回原列表后继续。');
+      } else if(m.blocked || loc?.scope!==b.flow.scope) {
         suspendFlow(s,b,m.blocked?'遇到验证或访问限制，已暂停':'列表、站点或筛选条件已改变，已暂停');
       } else if (m.version!==L.snapshotVersion || m.failed || m.type==='LIST_SCAN' && !Array.isArray(m.inputs)) {
         suspendFlow(s,b,'来源页识别脚本已失效或执行失败，请刷新店铺页后继续');
@@ -245,13 +247,17 @@ function checkListTab(tabId, url) {
         const r=await advanceShop(s,b,tab,false);
         const current=findBatch(s,b.id), sh=current.flow.shop;
         const job=watching(current)&&shopTabStable(tab)&&!sh.turn&&!sh.opening&&shopLocation(current,tab.url)?shopJob(current):null;
-        return r.changed?changed(job):result(job);
+        return r.changed?changed({job}):result({job});
       }
     }
     if(!b.flow.shop && url && L.route(url)?.scope===b.flow.scope) return result();
     suspendFlow(s,b,url?'已离开原商品列表或筛选已改变':'来源标签已关闭');
-    return changed();
-  })).then(async job=>{if(job) await wakeIfCurrent(tabId,job); kick();}).catch(report);
+    return changed({});
+  })).then(async update=>{
+    if(!update) return;
+    if(update.job) await wakeIfCurrent(tabId,update.job);
+    kick();
+  }).catch(report);
 }
 chrome.tabs.onRemoved.addListener(id=>{dispatchedTurns.delete(id);checkListTab(id);});
 chrome.tabs.onUpdated.addListener((id,change,tab)=>{const url=change.url || (change.status==='complete' && tab.url); if(url) checkListTab(id,url);});
