@@ -53,10 +53,14 @@ node server/scripts/admin.js grant email user@example.com 365 "内测用户" bet
 node server/scripts/admin.js codes 10 365 "内测" beta
 node server/scripts/admin.js import ./grants.csv
 node server/scripts/admin.js licenses beta
+node server/scripts/admin.js licenses beta 1000 1000
+node server/scripts/admin.js pending beta
 node server/scripts/admin.js revoke-tag beta "内测结束"
 ```
 
 `grant` 的类型为 `email`、`user_id` 或 `device_id`，天数可用 `permanent`。CSV 列为 `identifier,type,plan,expires_in_days,note,tag`，`plan` 为 `admin_free`，空天数表示永久。单行错误独立返回。兑换码只在生成时返回，应通过安全渠道交付。
+
+用户、授权、待领取授权和审计查询默认每页最多 1000 条，响应中的 `next_offset` 非空时可继续查询。CLI 的 `users` 和 `audit` 接收 `offset limit`，`licenses` 和 `pending` 接收 `tag offset limit`（不筛选标签时传空字符串）。待领取记录不返回邮箱或设备标识的摘要，`expired` 标记其是否已过期。查询期间若有新记录插入，基于偏移量的页边界可能发生变化；需要完整导出时应在记录稳定时逐页核对。
 
 按用户吊销时，会同时取消该账号邮箱和设备对应的待领取授权，避免之后重新生效。按授权编号可以取消待领取授权；按标签吊销还会取消同标签的未使用兑换码。返回结果分别列出已吊销、已取消待领取授权和已取消兑换码的数量。
 

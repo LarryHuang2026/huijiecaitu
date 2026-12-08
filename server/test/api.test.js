@@ -41,12 +41,27 @@ test('HTTP 管理员权限、登录、兑换和签名授权',async()=>{
     assert.deepEqual(rows.map(row=>row.ok),[true,false,true]);
     assert.deepEqual(rows.map(row=>row.row),[2,3,4]);
     assert.equal(rows[2].pending,true);
+    await call('/api/admin/grants',{type:'email',identifier:'pending@example.com',tag:'beta'},token);
     const shared=(await call('/api/admin/codes',{},token)).codes[0];
     await call('/api/auth/email/send',{email:'b@example.com'});
     const second=await call('/api/auth/email/verify',{email:'b@example.com',code:mailer.inbox.at(-1).code,device_id:crypto.randomUUID()});
     const competing=await Promise.all([call('/api/licenses/redeem',{code:shared},login.token),call('/api/licenses/redeem',{code:shared},second.token)]);
     assert.deepEqual(competing.map(result=>result.status).sort(),[200,400]);
     assert.equal(db.prepare("SELECT count(*) AS n FROM licenses WHERE source='redeem_code'").get().n,2);
+    await call('/api/admin/grants',{type:'user_id',identifier:second.userId,tag:'beta'},token);
+    for(const path of ['/api/admin/users','/api/admin/licenses?tag=beta','/api/admin/grants/pending?tag=beta','/api/admin/audit']) {
+      const join=path.includes('?')?'&':'?';
+      const first=await call(path+join+'limit=1',undefined,token);
+      assert.equal(first.next_offset,1);
+      const key=path.includes('users')?'users':path.includes('licenses')?'licenses':path.includes('pending')?'pending':'audit';
+      const next=await call(path+join+'limit=1&offset=1',undefined,token);
+      assert.equal(first[key].length,1);
+      assert.equal(next[key].length,1);
+      assert.notDeepEqual(first[key][0],next[key][0]);
+      if(key==='pending') assert.ok(!Object.hasOwn(first[key][0],'identifier_hash'));
+    }
+    assert.equal((await call('/api/admin/users?limit=0',undefined,token)).status,400);
+    assert.equal((await call('/api/admin/users?offset=-1',undefined,token)).status,400);
   } finally {await new Promise(r=>server.close(r));db.close();}
 });
 

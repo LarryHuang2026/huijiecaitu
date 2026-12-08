@@ -64,6 +64,17 @@ function clientAddress(req, trustedProxies) {
   for(let i=chain.length-1;i>=0;i--) if(!trustedProxies.has(chain[i])) return chain[i];
   return chain[0];
 }
+function pageOptions(params) {
+  const parse=(name,fallback,min,max)=>{
+    const raw=params.get(name);
+    if(raw===null) return fallback;
+    if(!/^\d+$/.test(raw)) throw Error('分页参数无效');
+    const value=Number(raw);
+    if(!Number.isSafeInteger(value) || value<min || value>max) throw Error('分页参数无效');
+    return value;
+  };
+  return {limit:parse('limit',1000,1,1000),offset:parse('offset',0,0,10000000)};
+}
 function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 'v1', offlineMs = 7 * 86400000, providerName = 'mock', trustedProxies = [], notifyResponse, features = ['shop_download'] }) {
   if (typeof adminToken !== 'string' || Buffer.byteLength(adminToken) < 32) throw Error('管理员令牌至少需要 32 字节');
   if (!privateKey || crypto.createPrivateKey(privateKey).asymmetricKeyType !== 'ed25519') throw Error('授权签名私钥无效');
@@ -128,12 +139,28 @@ function createApi({ db, auth, admin, payments, adminToken, privateKey, keyId = 
           if ((kind==='user') !== (revoke[3]==='revoke-all')) return reply(404,{error:'接口不存在'});
           return reply(200,admin.revoke(kind,decodeURIComponent(revoke[2]),input.note));
         }
-        if(method==='GET' && path==='/api/admin/users') return reply(200,{users:db.prepare('SELECT user_id,email,created_at,last_login_at FROM users ORDER BY created_at DESC LIMIT 1000').all()});
-        if(method==='GET' && path==='/api/admin/licenses') {
-          const tag=url.searchParams.get('tag');
-          return reply(200,{licenses:tag===null?db.prepare('SELECT * FROM licenses ORDER BY issued_at DESC LIMIT 1000').all():db.prepare('SELECT * FROM licenses WHERE tag=? ORDER BY issued_at DESC LIMIT 1000').all(tag)});
+        if(method==='GET' && ['/api/admin/users','/api/admin/licenses','/api/admin/grants/pending','/api/admin/audit'].includes(path)) {
+          const {limit,offset}=pageOptions(url.searchParams);
+          let key,rows;
+          if(path==='/api/admin/users') {
+            key='users';
+            rows=db.prepare('SELECT user_id,email,created_at,last_login_at FROM users ORDER BY created_at DESC,user_id DESC LIMIT ? OFFSET ?').all(limit+1,offset);
+          } else if(path==='/api/admin/licenses') {
+            key='licenses';
+            const tag=url.searchParams.get('tag');
+            rows=tag===null?db.prepare('SELECT * FROM licenses ORDER BY issued_at DESC,license_id DESC LIMIT ? OFFSET ?').all(limit+1,offset):db.prepare('SELECT * FROM licenses WHERE tag=? ORDER BY issued_at DESC,license_id DESC LIMIT ? OFFSET ?').all(tag,limit+1,offset);
+          } else if(path==='/api/admin/grants/pending') {
+            key='pending';
+            const tag=url.searchParams.get('tag');
+            const fields='grant_id,type,days,tag,note,created_at,(days IS NOT NULL AND created_at+days*86400000<=?) AS expired';
+            rows=tag===null?db.prepare('SELECT '+fields+' FROM pending_grants WHERE claimed_at IS NULL ORDER BY created_at DESC,grant_id DESC LIMIT ? OFFSET ?').all(Date.now(),limit+1,offset):db.prepare('SELECT '+fields+' FROM pending_grants WHERE claimed_at IS NULL AND tag=? ORDER BY created_at DESC,grant_id DESC LIMIT ? OFFSET ?').all(Date.now(),tag,limit+1,offset);
+          } else {
+            key='audit';
+            rows=db.prepare('SELECT * FROM admin_audit ORDER BY created_at DESC,audit_id DESC LIMIT ? OFFSET ?').all(limit+1,offset);
+          }
+          const nextOffset=rows.length>limit?offset+limit:null;
+          return reply(200,{[key]:rows.slice(0,limit),next_offset:nextOffset});
         }
-        if(method==='GET' && path==='/api/admin/audit') return reply(200,{audit:db.prepare('SELECT * FROM admin_audit ORDER BY created_at DESC LIMIT 1000').all()});
         return reply(404,{error:'接口不存在'});
       }
       if(method==='POST' && path==='/api/auth/email/send') {
