@@ -1,3 +1,0 @@
-const path = require('node:path');
-const { chromium } = require('playwright-core');
-(async()=>{const c=await chromium.launchPersistentContext(path.join(__dirname,'chrome-profile2'),{executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:false,args:['--disable-extensions-except=' + path.resolve(__dirname, '..'),'--load-extension=' + path.resolve(__dirname, '..'),'--no-first-run']}); const p=await c.newPage(); await p.goto('chrome://extensions'); await p.waitForTimeout(2000); const t=await p.evaluate(()=>{function walk(n){let s=''; if(n.nodeType===Node.TEXT_NODE)s+=n.textContent+' '; if(n.shadowRoot)s+=walk(n.shadowRoot); for(const x of n.childNodes||[])s+=walk(x); return s;} return walk(document);}); console.log(t); await c.close();})();

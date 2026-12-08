@@ -284,8 +284,7 @@
       if(run.onScroll) window.removeEventListener('scroll',run.onScroll,true);
     }
     run=null;
-    pinObserver?.disconnect();
-    pinObserver=null;
+    clearPin();
   }
   function pinTemu(r,d) {
     if(d.loc?.kind!=='temu' || !d.area?.store || !d.keys.size || !['known','structure'].includes(d.area.method) || !d.area.grid.isConnected) return;

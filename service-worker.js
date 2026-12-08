@@ -185,8 +185,16 @@ async function command(m, sender) {
     return result({version:s.index.batches[i].version,...HuiManagerView.detail(s.batches[i],m.page)});
   });
   if (m.type === 'MANAGER_ITEMS') return transaction(s=>result({items:s.items}));
+  if (m.type === 'DOWNLOAD_UI_PREFERENCE') {
+    const enabled=m.enabled===true;
+    if(enabled && !await chrome.permissions.contains(downloadUiPermission)) throw Error('浏览器未授予控制下载气泡的权限');
+    await chrome.storage.local.set({quietDownloads:enabled});
+    kick();
+    return {};
+  }
   if (m.type === 'POPUP_STATUS') {
-    return transaction((s,storage)=>result({enabled:storage.enabled===true,count:s.items.length,tabSession,
+    const {quietDownloads}=await chrome.storage.local.get('quietDownloads');
+    return transaction((s,storage)=>result({quietDownloads:quietDownloads===true,enabled:storage.enabled===true,count:s.items.length,tabSession,
       batches:s.batches.filter(b=>b.flow).map(b=>{
         const {state,tabId,tabSession,kind,scope,revision,shop}=b.flow;
         const {total,done,failed}=C.batchProgress(b);
@@ -547,6 +555,24 @@ async function workbook(b) {
     });
   }
 }
+const downloadUiPermission={permissions:['downloads.ui']};
+async function syncDownloadUi(activeDownloads) {
+  const {quietDownloads,downloadUiHidden}=await chrome.storage.local.get(['quietDownloads','downloadUiHidden']);
+  const hide=quietDownloads===true && activeDownloads;
+  if(hide===Boolean(downloadUiHidden)) return;
+  if(!await chrome.permissions.contains(downloadUiPermission)) {
+    if(downloadUiHidden) await chrome.storage.local.remove('downloadUiHidden');
+    return;
+  }
+  if(hide) await chrome.storage.local.set({downloadUiHidden:true});
+  try {
+    await chrome.downloads.setUiOptions({enabled:!hide});
+  } catch(e) {
+    if(hide) await chrome.storage.local.remove('downloadUiHidden');
+    throw e;
+  }
+  if(!hide) await chrome.storage.local.remove('downloadUiHidden');
+}
 async function tick() {
   await listReady;
   await expireShops();
@@ -582,9 +608,13 @@ async function tick() {
         canExport = false;
       }
     }
-    const plan = { images, exportBatch };
+    const activeDownloads=images.length>0 || Boolean(exportBatch) || s.batches.some(b=>
+      !b.storageError && (active(b.exportJob||{}) && !b.exportJob.browserPending ||
+        entrySummary(b).jobs.some(entry=>active(entry) && !entry.browserPending)));
+    const plan = {images, exportBatch, activeDownloads};
     return images.length || exportBatch ? changed(plan) : result(plan);
   });
+  await syncDownloadUi(plans.activeDownloads).catch(e=>report(e,'切换下载气泡'));
   const launch = (id, fn) => {
     live.add(id);
     fn().catch(report).finally(() => { live.delete(id); kick(); });

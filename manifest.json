@@ -12,6 +12,7 @@
     "alarms",
     "unlimitedStorage"
   ],
+  "optional_permissions": ["downloads.ui"],
   "host_permissions": [
     "<all_urls>"
   ],

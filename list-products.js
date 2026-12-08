@@ -417,7 +417,9 @@
   const mediaNodes='img,picture,source,a[href],'+adapters.temu.title+','+adapters.amazon.title+','+adapters.fixture.title+',[data-tooltip^="goodName-"],[data-tooltip^="goodsImage-"]';
   const paging='button,[role="button"],nav,[role="navigation"],a[rel]';
   const matching=(n,selector)=>n?.nodeType===1 && (n.matches(selector)||!!n.querySelector(selector));
-  const attrs=['class','id','data-image-role','alt','data-tooltip-title','src','srcset','data-src','data-srcset','data-full','data-fullsrc','data-original','data-original-src','data-large-image','data-lazy-src','data-a-dynamic-image','data-zoom-image','href','data-product-title','data-goods-title','data-goods-id','data-product-id','data-asin','data-tooltip','data-component-type','data-testid','data-role','hidden','inert','aria-hidden','data-sponsored','data-ad','aria-label','disabled','aria-disabled','aria-busy','aria-current','rel','title'];
+  const assetAttrs=new Set(['src','srcset','sizes','media','data-src','data-srcset','data-full','data-fullsrc',
+    'data-original','data-original-src','data-large-image','data-lazy-src','data-a-dynamic-image','data-zoom-image']);
+  const attrs=['class','id','data-image-role','alt','data-tooltip-title',...assetAttrs,'href','data-product-title','data-goods-title','data-goods-id','data-product-id','data-asin','data-tooltip','data-component-type','data-testid','data-role','hidden','inert','aria-hidden','data-sponsored','data-ad','aria-label','disabled','aria-disabled','aria-busy','aria-current','rel','title'];
   // Image/identity/structure changes matter. Animation styles, price text and
   // unrelated DOM do not restart an in-flight scan; periodic audit covers CSS.
   function watchProducts(doc, invalidate=()=>{}, pagingEnabled=false) {
@@ -441,11 +443,17 @@
       return false;
     }
     function process(records, scoped) {
-      let changed=false;
+      let changed=false, imagesChanged=false;
       for(const record of records) {
         const node=record.target;
         if(!scoped && scope?.contains(node)) continue;
         const card=node.closest?.(productNodes);
+        if(card && record.type==='attributes' && assetAttrs.has(record.attributeName) &&
+           node.matches('img,source,picture')) {
+          cache.dirty(card);
+          imagesChanged=true;
+          continue;
+        }
         const ancestor=scope && node.contains(scope) && record.type==='attributes';
         const identity=record.type==='attributes' && ['class','id','data-image-role','alt'].includes(record.attributeName);
         const wrapper=identity && !card && node.querySelector?.(productNodes);
@@ -461,7 +469,9 @@
           } else cache.reset();
         }
       }
+      if(imagesChanged) assets++;
       if(changed) bump();
+      else if(imagesChanged) invalidate();
     }
     const local=new MutationObserver(records=>process(records,true));
     const discovery=new MutationObserver(records=>process(records,false));

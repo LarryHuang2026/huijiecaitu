@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('./node_modules/playwright-core');
+const { chromium } = require('playwright-core');
 
 const searchUrl = process.env.TEMU_URL || 'https://www.temu.com/search_result.html?search_key=wall%20art';
-const extensionPath = path.resolve(__dirname, '..');
+const extensionPath = path.resolve(__dirname, '../..');
 const profile = path.join(__dirname, 'real-profile');
 const downloads = path.join(__dirname, 'real-downloads');
 

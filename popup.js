@@ -1,6 +1,8 @@
 'use strict';
 const count = document.querySelector('#count');
 const error = document.querySelector('#switch-error');
+const quietDownloads=document.querySelector('#quiet-downloads');
+let savingDownloadUi=false;
 const source = chrome.tabs.query({active:true,currentWindow:true}).then(([tab])=>tab?.id);
 const shopStart=document.querySelector('#shop-start');
 const shopHint=document.querySelector('#shop-hint');
@@ -24,6 +26,24 @@ const setCapture = bindCaptureSwitch({
   },
   onError: report
 });
+quietDownloads.addEventListener('change',async()=>{
+  const enabled=quietDownloads.checked;
+  savingDownloadUi=true;
+  quietDownloads.disabled=true;
+  error.hidden=true;
+  try {
+    if(enabled && !await chrome.permissions.request({permissions:['downloads.ui']})) {
+      quietDownloads.checked=false;
+      return;
+    }
+    const reply=await chrome.runtime.sendMessage({type:'DOWNLOAD_UI_PREFERENCE',enabled});
+    if(!reply?.ok) throw Error(reply?.error || '无法保存下载气泡设置');
+  } catch(e) {report(e);}
+  finally {
+    savingDownloadUi=false;
+    refresh().catch(report);
+  }
+});
 async function refresh() {
   const version=++refreshVersion;
   const tabId=await source;
@@ -34,6 +54,10 @@ async function refresh() {
   if(version!==refreshVersion) return;
   if(!total?.ok) throw Error(total?.error || '无法读取下载进度');
   setCapture(total.enabled);
+  if(!savingDownloadUi) {
+    quietDownloads.checked=total.quietDownloads===true;
+    quietDownloads.disabled=false;
+  }
   setText(count,'已收藏 '+total.count+' 张');
   const all=total.batches;
   const batches=all.filter(b=>tabId!==undefined && b.flow.tabId===tabId && (!b.flow.shop || total.tabSession && b.flow.tabSession===total.tabSession));

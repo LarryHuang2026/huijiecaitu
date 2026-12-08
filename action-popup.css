@@ -71,3 +71,5 @@
   border-top: 1px solid var(--line);
 }
 .popup-footer a { display: inline-flex; align-items: center; min-height: 27px; font-size: 12px; font-weight: 650; }
+
+.download-ui-setting { display:flex; align-items:center; gap:6px; font-size:.85rem; }

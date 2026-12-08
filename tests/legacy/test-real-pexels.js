@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('./node_modules/playwright-core');
+const { chromium } = require('playwright-core');
 
 const url = process.env.PEXELS_URL || 'https://www.pexels.com/search/wall%20art/';
-const extensionPath = path.resolve(__dirname, '..');
+const extensionPath = path.resolve(__dirname, '../..');
 const profile = path.join(__dirname, 'pexels-profile');
 const downloads = path.join(__dirname, 'pexels-downloads');
 const browserName = String(process.env.PEXELS_BROWSER || 'chrome').toLowerCase();

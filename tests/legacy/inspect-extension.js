@@ -10,8 +10,8 @@ const { chromium } = require('playwright-core');
     headless: false,
     ignoreDefaultArgs: ['--disable-extensions'],
     args: [
-      '--disable-extensions-except=' + path.resolve(__dirname, '..'),
-      '--load-extension=' + path.resolve(__dirname, '..'),
+      '--disable-extensions-except=' + path.resolve(__dirname, '../..'),
+      '--load-extension=' + path.resolve(__dirname, '../..'),
       '--no-first-run',
       '--no-default-browser-check',
       '--enable-logging=stderr',

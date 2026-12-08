@@ -23,12 +23,14 @@
 
 ## 运行
 
-在 PowerShell 中进入 项目根目录（Node 20+）。
+在 PowerShell 中进入项目根目录（Node 22+，pnpm 11）。
 
 ~~~powershell
 node --test tests/*.test.js
-# 浏览器用例需要 tests/node_modules/playwright-core：
-npm.cmd install --prefix tests --no-save --no-package-lock playwright-core@1.65.2
+# 安装项目指定版本的开发依赖，浏览器用例使用 Playwright：
+pnpm install --no-frozen-lockfile
+pnpm lint
+pnpm typecheck
 # 默认使用本机 Edge；用正式 Chrome 时设置：
 $env:HUI_BROWSER = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 # 一键离线发布回归：发布 JS 语法、UT 和独立浏览器用例，不访问实际店铺。
@@ -60,7 +62,7 @@ node tests/resource-lifecycle-browser.js
 node tests/pexels-smoke.js
 ~~~
 
-浏览器套件会在临时目录创建配置和产物，以便独立复查；不会重置个人浏览器。旧版 tests/test-download.js、tests/test-real-pexels.js 等是「点图即下载」历史脚本，不作为当前发布门槛。
+浏览器套件会在临时目录创建配置和产物，以便独立复查；不会重置个人浏览器。旧版「点图即下载」脚本移至 tests/legacy，不参与当前发布回归。macOS 默认使用 Google Chrome。
 
 工具栏弹窗用例通过浏览器实际打开扩展弹窗，检查无任务和下载中的首屏布局。在本地商品夹具上验证整店启动、实时数量、暂停后结算、图片与 Excel 同目录、预览保留来源标签；另在 280×240 视口覆盖窄屏与诊断入口。不请求平台实站。
 
