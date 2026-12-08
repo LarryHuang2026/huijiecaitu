@@ -25,6 +25,18 @@ test('验证码限流、错误次数、过期和一次性消费', async () => {
   db.close();
 });
 
+test('会话过期或伪造时不能使用',async()=>{
+  const db=openDatabase(':memory:');let code;
+  const auth=createAuth({db,secret:'d'.repeat(32),sessionMs:1000,mailer:{async sendCode(_,value){code=value;}}});
+  try {
+    await auth.send('expires@example.com','ip',100000);
+    const login=auth.verify('expires@example.com',code,crypto.randomUUID(),100001);
+    assert.equal(auth.authenticate(login.token,101000).user_id,login.userId);
+    assert.throws(()=>auth.authenticate(login.token,101001),/会话/);
+    assert.throws(()=>auth.authenticate(crypto.randomBytes(32).toString('base64url'),100002),/会话/);
+  } finally {db.close();}
+});
+
 test('设备上限允许管理会话解绑旧设备并绑定新设备', async () => {
   const db = openDatabase(':memory:');
   let code;
