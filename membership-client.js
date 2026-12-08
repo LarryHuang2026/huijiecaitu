@@ -87,6 +87,7 @@
         }
         if(!error.network) throw error;
         const state=await storage.get([LICENSE,CLOCK]);
+        if(!state[LICENSE]) return {status:'unavailable',deviceId:id,reason:'无法连接授权服务，请稍后重试'};
         const check=await verified(session,state[LICENSE],state[CLOCK]);
         if(!check.ok) return {status:'unavailable',deviceId:id,reason:check.reason};
         await storage.set({[CLOCK]:Math.max(state[CLOCK]||0,now())});

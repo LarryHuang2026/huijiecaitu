@@ -41,6 +41,7 @@ test('联网刷新后离线宽限、吊销和时间回拨',async()=>{
   clock+=2*86400000;mode='revoked';
   assert.equal((await client.command('MEMBER_STATUS')).status,'unlicensed');
   mode='offline';
+  assert.equal((await client.command('MEMBER_STATUS')).reason,'无法连接授权服务，请稍后重试');
   await assert.rejects(client.requireFeature('shop_download'),/无法连接/);
 });
 

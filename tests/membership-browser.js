@@ -12,6 +12,8 @@ const {createAdmin}=require('../server/src/admin');
 const {createPayments}=require('../server/src/payments');
 const {createMockProvider,createMockMailer}=require('../server/src/providers/mock');
 const {createApi}=require('../server/src/api');
+const {build}=require('../scripts/build-extension');
+const {unzipSync}=require('../vendor/fflate');
 
 (async()=>{
   const db=openDatabase(':memory:'),secret='a'.repeat(32),adminToken='b'.repeat(32);
@@ -31,10 +33,13 @@ const {createApi}=require('../server/src/api');
   });
   await Promise.all([new Promise(r=>api.listen(0,'127.0.0.1',r)),new Promise(r=>site.listen(0,'127.0.0.1',r))]);
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'hui-membership-extension-'));
-  const source=path.resolve(__dirname,'..');
-  for(const file of fs.readdirSync(source)) if(/\.(js|html|css|json)$/.test(file) || file==='vendor') fs.cpSync(path.join(source,file),path.join(root,file),{recursive:true});
   const publicKey=keys.publicKey.export({type:'spki',format:'der'}).toString('base64url');
-  fs.writeFileSync(path.join(root,'membership-config.js'),"globalThis.HuiMembershipConfig="+JSON.stringify({apiOrigin:'http://127.0.0.1:'+api.address().port,publicKeys:{v1:publicKey}})+';');
+  const packaged=unzipSync(build({origin:'http://127.0.0.1:'+api.address().port,publicKey,development:true}));
+  for(const [name,bytes] of Object.entries(packaged)) {
+    const dest=path.join(root,name);
+    fs.mkdirSync(path.dirname(dest),{recursive:true});
+    fs.writeFileSync(dest,bytes);
+  }
   const t=suite({extensionPath:root,autoMember:false});
   try {
     const h=await t.launch();
