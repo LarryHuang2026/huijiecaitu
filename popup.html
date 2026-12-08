@@ -19,6 +19,43 @@
     </label>
     <p id="switch-error" class="popup-error error" role="alert" hidden></p>
 
+    <details id="member-panel" class="member-panel">
+      <summary>会员 · 整店下载 99 元 / 年</summary>
+      <p id="member-status" role="status">正在读取会员状态…</p>
+      <p id="member-error" class="error" role="alert" hidden></p>
+      <div id="member-login">
+        <label>邮箱 <input id="member-email" type="email" autocomplete="email" maxlength="254"></label>
+        <button id="member-send" type="button">发送验证码</button>
+        <label>验证码 <input id="member-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+        <button id="member-login-button" type="button">登录</button>
+      </div>
+      <div id="member-account" hidden>
+        <div id="member-purchase" hidden>
+          <button id="member-alipay" type="button">支付宝购买</button>
+          <button id="member-wechat" type="button">微信购买</button>
+          <label>兑换码 <input id="member-redeem-code" autocomplete="off"></label>
+          <button id="member-redeem" type="button">兑换</button>
+        </div>
+        <div id="member-order" hidden><canvas id="member-qr" aria-label="支付二维码"></canvas>
+          <p id="member-order-status" role="status"></p>
+          <button id="member-order-refresh" type="button">我已支付，刷新状态</button>
+          <button id="member-order-close" type="button">关闭未支付订单</button>
+        </div>
+        <div id="member-devices"></div>
+        <button id="member-bind" type="button" hidden>绑定当前设备</button>
+        <button id="member-copy" type="button">复制设备码</button>
+        <button id="member-refresh" type="button">联网刷新授权</button>
+        <button id="member-logout" type="button">退出登录</button>
+        <details><summary>注销账号</summary>
+          <p>注销前请用账号邮箱发送验证码。已支付的财务记录会按规定保留。</p>
+          <button id="member-delete-send" type="button">发送注销验证码</button>
+          <label>验证码 <input id="member-delete-code" inputmode="numeric" maxlength="6"></label>
+          <button id="member-delete" type="button">注销账号</button>
+        </details>
+      </div>
+      <a href="privacy.html" target="_blank" rel="noopener">隐私说明</a>
+    </details>
+
     <section id="recent-job" class="popup-job" aria-labelledby="job-title" hidden>
       <h2 id="job-title">本标签任务</h2>
       <p id="list-status" role="status"></p>
@@ -45,6 +82,6 @@
     <a id="download-progress" href="manager.html#queue" target="_blank" rel="noopener">下载进度</a>
     <a href="manager.html#diagnostics" target="_blank" rel="noopener">诊断日志</a>
   </footer>
-  <script src="core.js"></script><script src="list-core.js"></script><script src="shop-core.js"></script><script src="capture-ui.js"></script><script src="popup.js"></script>
+  <script src="core.js"></script><script src="list-core.js"></script><script src="shop-core.js"></script><script src="capture-ui.js"></script><script src="vendor/qrcode/qrcode.js"></script><script src="member-ui.js"></script><script src="popup.js"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "绘界采图",
-  "version": "0.6.26",
+  "version": "0.7.0",
   "minimum_chrome_version": "120",
   "description": "点图收藏、批量编号与下载；支持从店铺商品列表收录主图及标题，导出 Excel。",
   "permissions": [

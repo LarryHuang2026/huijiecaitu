@@ -1,0 +1,71 @@
+'use strict';
+const assert=require('node:assert/strict');
+const crypto=require('node:crypto');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const http=require('node:http');
+const {suite}=require('./browser-harness');
+const {openDatabase}=require('../server/src/database');
+const {createAuth}=require('../server/src/auth');
+const {createAdmin}=require('../server/src/admin');
+const {createPayments}=require('../server/src/payments');
+const {createMockProvider,createMockMailer}=require('../server/src/providers/mock');
+const {createApi}=require('../server/src/api');
+
+(async()=>{
+  const db=openDatabase(':memory:'),secret='a'.repeat(32),adminToken='b'.repeat(32);
+  const mailer=createMockMailer(),provider=createMockProvider('c'.repeat(32));
+  const auth=createAuth({db,secret,mailer}),admin=createAdmin({db,secret}),payments=createPayments({db,provider});
+  const keys=crypto.generateKeyPairSync('ed25519');
+  const api=createApi({db,auth,admin,payments,adminToken,privateKey:keys.privateKey.export({type:'pkcs8',format:'pem'})});
+  const jpeg=fs.readFileSync(path.join(__dirname,'test.jpg'));
+  const site=http.createServer((req,res)=>{
+    if(req.url==='/art.jpg') {res.writeHead(200,{'content-type':'image/jpeg'});return res.end(jpeg);}
+    res.writeHead(200,{'content-type':'text/html'});
+    res.end('<style>img{width:100px;height:80px}</style><section><div data-hui-shop-grid><article data-product-id="1"><a data-role="product-image" href="/hui-product?id=1"><img src="/art.jpg"></a><h2 data-product-title>测试商品</h2></article></div><p data-testid="end-of-list">End</p></section>');
+  });
+  await Promise.all([new Promise(r=>api.listen(0,'127.0.0.1',r)),new Promise(r=>site.listen(0,'127.0.0.1',r))]);
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hui-membership-extension-'));
+  const source=path.resolve(__dirname,'..');
+  for(const file of fs.readdirSync(source)) if(/\.(js|html|css|json)$/.test(file) || file==='vendor') fs.cpSync(path.join(source,file),path.join(root,file),{recursive:true});
+  const publicKey=keys.publicKey.export({type:'spki',format:'der'}).toString('base64url');
+  fs.writeFileSync(path.join(root,'membership-config.js'),"globalThis.HuiMembershipConfig="+JSON.stringify({apiOrigin:'http://127.0.0.1:'+api.address().port,publicKeys:{v1:publicKey}})+';');
+  const t=suite({extensionPath:root,autoMember:false});
+  try {
+    const h=await t.launch();
+    const page=await h.context.newPage();
+    await page.goto('http://127.0.0.1:'+site.address().port+'/hui-list?mall_id=1');
+    await page.bringToFront();
+    const tabId=await h.ui.evaluate(async url=>(await chrome.tabs.query({})).find(t=>t.url===url).id,page.url());
+    const preview=await h.rpc('LIST_PREVIEW',{tabId});
+    assert.equal(preview.rows.length,1,'免费预览可用');
+    await assert.rejects(h.rpc('LIST_SHOP_START',{tabId}),/登录|会员/);
+    await h.rpc('MEMBER_SEND',{email:'a@example.com'});
+    await h.rpc('MEMBER_LOGIN',{email:'a@example.com',code:mailer.inbox.at(-1).code});
+    const created=await h.rpc('MEMBER_ORDER',{channel:'wechat'});
+    const raw=JSON.stringify({merchantId:'mock-merchant',eventId:'e1',orderId:created.orderId,
+      providerOrder:'mock-'+created.orderId,transactionId:'tx1',amount:9900,currency:'CNY',channel:'wechat',status:'paid'});
+    const callback=await fetch('http://127.0.0.1:'+api.address().port+'/api/payments/notify/mock',
+      {method:'POST',headers:{'x-mock-signature':provider.sign(raw)},body:raw});
+    assert.equal(callback.status,200);
+    assert.equal((await h.rpc('MEMBER_STATUS')).status,'active');
+    const batch=await h.rpc('LIST_SHOP_START',{tabId});
+    assert.ok(batch.id,'付款后可启动整店');
+    const license=db.prepare("SELECT license_id FROM licenses WHERE source='payment'").get();
+    admin.revoke('license',license.license_id);
+    await assert.rejects(h.rpc('LIST_SHOP_START',{tabId}),/会员/);
+    assert.equal((await h.rpc('LIST_PREVIEW',{tabId})).rows.length,1,'吊销后免费预览仍可用');
+    const current=(await h.rpc('MEMBER_STATUS')).deviceId;
+    await h.rpc('MEMBER_UNBIND',{deviceId:current});
+    const code=admin.generateCodes({})[0];
+    await h.rpc('MEMBER_SEND',{email:'b@example.com'});
+    await h.rpc('MEMBER_LOGIN',{email:'b@example.com',code:mailer.inbox.at(-1).code});
+    assert.equal((await h.rpc('MEMBER_REDEEM',{code})).status,'active');
+    console.log('通过：免费预览、登录、付款、整店授权、吊销及兑换码');
+  } finally {
+    await t.close();
+    await Promise.all([new Promise(r=>api.close(r)),new Promise(r=>site.close(r))]);
+    db.close();fs.rmSync(root,{recursive:true,force:true});
+  }
+})().catch(error=>{console.error(error);process.exitCode=1;});

@@ -22,7 +22,8 @@ test('batch card projection preserves counts, retry and Excel without sending en
   assert.equal(s.unconfirmed,1);
   assert.equal(s.browserPending,true);
   assert.equal(s.retryable,true);
-  assert.deepEqual(s.lastExport,{path:'old-folder/图片标题.xlsx',unavailable:undefined});
+  assert.deepEqual(s.lastExport,{path:'old-folder/图片标题.xlsx',unavailable:undefined,historyMissing:undefined});
+  assert.equal(summary({...b,lastExport:{...b.lastExport,historyMissing:true}}).lastExport.historyMissing,true);
   assert.ok(!Object.hasOwn(s,'entries') && !JSON.stringify(s).includes('private-source'));
   assert.equal(summary(b),s);
   assert.equal(summary({...b,entries:[entries[1]]}).retryable,false);

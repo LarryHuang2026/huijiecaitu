@@ -79,17 +79,17 @@ const server=http.createServer((req,res)=>{
       return changed();
     }),{id:downloadBatch,otherId:other.downloadId});
     await h.rpc('LIST_STOP',{id:downloadBatch});
-    const exported=await wait(downloadBatch,'仅对账通过的三张进入 Excel',b=>b.lastExport?.count===3);
+    const exported=await wait(downloadBatch,'回执可核实的四张进入 Excel',b=>b.lastExport?.count===4);
     assert.equal(exported.entries[0].id,wrong.id);
     assert.match(exported.entries[0].error,/与预期不符.*1hd-00529.jpg/);
-    assert.match(exported.entries[1].error,/文件可能仍在/);
+    assert.equal(exported.entries[1].status,'done');
+    assert.equal(exported.entries[1].receipt,missing.receipt);
     assert.equal(exported.entries[2].downloadId,recover.downloadId);
     const xml=()=>Buffer.from(unzipSync(fs.readFileSync(path.join(dir,'图片标题.xlsx')))['xl/worksheets/sheet1.xml']).toString();
-    assert.doesNotMatch(xml(),/1hd-0052[56]|Art 52[56]/);
-    for(const [i,n] of [527,528,529].entries()) assert.match(xml(),new RegExp('r="A'+(i+2)+'"[^>]*><is><t[^>]*>1hd-00'+n+'<.*r="B'+(i+2)+'"[^>]*><is><t[^>]*>Art '+n+'<'));
+    assert.doesNotMatch(xml(),/1hd-00525|Art 525/);
+    for(const [i,n] of [526,527,528,529].entries()) assert.match(xml(),new RegExp('r="A'+(i+2)+'"[^>]*><is><t[^>]*>1hd-00'+n+'<.*r="B'+(i+2)+'"[^>]*><is><t[^>]*>Art '+n+'<'));
     assert.deepEqual(fs.readFileSync(path.join(dir,'1hd-00529.jpg')),jpg);
     fs.renameSync(path.join(dir,'1hd-00525.jpg'),path.join(dir,'unverified-image.jpg'));
-    fs.renameSync(path.join(dir,'1hd-00526.jpg'),path.join(dir,'unverified-image-2.jpg'));
     await h.rpc('RETRY',{id:downloadBatch});
     const fixed=await wait(downloadBatch,'失败项按原编号重试，原目录更新 Excel',b=>b.lastExport?.count===5);
     assert.equal(fixed.folder,full.folder);
@@ -100,12 +100,12 @@ const server=http.createServer((req,res)=>{
 
     const xlsx=path.join(dir,'图片标题.xlsx');
     await h.ui.evaluate(id=>chrome.downloads.erase({id}),fixed.lastExport.downloadId);
-    const lost=await wait(downloadBatch,'Excel 记录擦除但磁盘文件仍在',b=>b.lastExport.unavailable);
-    assert.match(lost.lastExport.unavailable,/不代表文件已删除/);
+    const lost=await wait(downloadBatch,'Excel 记录擦除但磁盘文件仍在',b=>b.lastExport.historyMissing);
+    assert.ok(!lost.lastExport.unavailable);
     assert.equal(fs.existsSync(xlsx),true);
     await h.rpc('EXPORT',{id:downloadBatch});
     await wait(downloadBatch,'原目录重导 Excel',b=>!b.lastExport.unavailable&&b.lastExport.downloadId!==fixed.lastExport.downloadId);
     assert.match(xml(),/Art 525/);
-    console.log('通过：待提交地址不误暂停、同店恢复与迟到快照防护、跨店暂停；编号不符与记录擦除不写错 Excel、凭据补回、原编号重试与原目录重导。');
+    console.log('通过：待提交地址不误暂停、同店恢复与迟到快照防护、跨店暂停；编号不符、已核验回执、记录擦除、原编号重试与原目录重导。');
   } finally {await t.close();server.closeAllConnections();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

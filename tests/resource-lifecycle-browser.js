@@ -16,6 +16,8 @@ const collect=async cdp=>{
   const t=suite({extraArgs:['--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND']});
   try {
     const h=await t.launch(), p=await h.context.newPage();
+    // Content scripts are registered on demand; enable capture before loading frames.
+    await h.rpc('ENABLE',{enabled:true});
     await p.route('**/*',r=>r.request().url()===url?r.fulfill({body:'<iframe src="/frame"></iframe><div id="paint">initial</div>',contentType:'text/html'}):
       r.request().url().endsWith('/frame')?r.fulfill({body:'<p>visible frame</p>',contentType:'text/html'}):r.abort());
     await p.goto(url);

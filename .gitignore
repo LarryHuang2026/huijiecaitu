@@ -12,3 +12,8 @@ node_modules/
 /tests/*downloads*/
 /playwright-report/
 /test-results/
+
+# Membership service databases and secrets
+server/*.sqlite*
+server/data/
+server/secrets/

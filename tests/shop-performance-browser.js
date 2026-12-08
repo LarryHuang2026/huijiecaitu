@@ -2,6 +2,15 @@
 // Offline renderer benchmark; no marketplace traffic, downloads or real batch state.
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright-core');
+// Playwright enables focus emulation on every page, causing background tabs to
+// report document.hidden=false. Disable that automation-only behavior for this
+// benchmark so the visibility assertion observes Chrome's real tab state.
+const path=require('node:path');
+const {CRSession}=require(path.join(path.dirname(require.resolve('playwright-core')),'lib/server/chromium/crConnection.js'));
+const originalSend=CRSession.prototype.send;
+CRSession.prototype.send=function(method,params) {
+  return originalSend.call(this,method,method==='Emulation.setFocusEmulationEnabled'?{enabled:false}:params);
+};
 const {suite}=require('./browser-harness');
 
 const executablePath=process.env.HUI_BROWSER || (process.platform==='darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'C:/Program Files/Google/Chrome/Application/chrome.exe');
@@ -200,12 +209,12 @@ async function gcFootprint(cdp) {
       }
     },Array.from({length:30},(_,index)=>image(700+index)));
     const [loaded]=await Promise.all([sample({p,cdp},4200),loadBurst]);
+    console.log(JSON.stringify({scenario:'延迟图片加载与卡片更新',sample:loaded}));
     checkBudget('分批加载图片并更新卡片',loaded);
     const cover=await h.context.newPage();
     await cover.bringToFront();
     await t.wait(async()=>await h.worker.evaluate(()=>perf.background)>0,'后台标签主动上报暂停');
     await cover.close();
-    console.log(JSON.stringify({scenario:'延迟图片加载与卡片更新',sample:loaded}));
     await p.close();
   } finally {await clean.close(); await t.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

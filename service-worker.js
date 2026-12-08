@@ -1,5 +1,6 @@
 'use strict';
-importScripts('core.js','list-core.js','shop-core.js','state-store.js','manager-view.js');
+importScripts('core.js','list-core.js','shop-core.js','state-store.js','manager-view.js','license.js','membership-config.js','membership-client.js');
+const membership=HuiMembership.createClient({storage:chrome.storage.local,config:HuiMembershipConfig});
 const C = HuiCore;
 const NEW_ROOT = '绘界采图';
 const directory = b => b.root + '/' + b.folder;
@@ -149,6 +150,7 @@ async function command(m, sender) {
     const {enabled}=await chrome.storage.local.get('enabled');
     return {enabled:enabled===true};
   }
+  if (m.type.startsWith('MEMBER_')) return membership.command(m.type,m);
   await listReady;
   if (m.type.startsWith('LIST_')) return listCommand(m,sender);
   if (m.type === 'COLLECT') return transaction((s, storage) => {

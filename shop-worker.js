@@ -345,6 +345,7 @@ async function shopCommand(m,sender) {
     return {probe:S.probeReport(loc,probe,flow.shop)};
   }
   if(m.type==='LIST_SHOP_START'||m.type==='LIST_SHOP_RESUME') {
+    await membership.requireFeature('shop_download');
     const resume=m.type==='LIST_SHOP_RESUME';
     const batch=resume?await transaction(s=>result(findBatch(s,m.id)?.flow)):null;
     if(resume && (!batch?.shop || batch.state!=='paused')) throw Error('整店任务未暂停或已结算');

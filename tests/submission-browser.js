@@ -28,7 +28,7 @@ const server=http.createServer((req,res)=>{res.setHeader('content-type','image/j
       globalThis.huiReceiptTest={gates,calls};
     });
     const create=(id,count)=>h.worker.evaluate(({id,count,base})=>transaction(s=>{
-      const entries=Array.from({length:count},(_,i)=>({id:id+'-'+i,key:base+i,preview:base+i,candidates:[base+i],pageUrl:base,number:'1hd-0000'+(i+1),title:i===0?'':'Title '+(i+1),status:'queued',attempt:0}));
+      const entries=Array.from({length:count},(_,i)=>({id:id+'-'+i,key:base+i,preview:base+i,candidates:[base+i],pageUrl:base,sourceOrigin:new URL(base).origin,number:'1hd-0000'+(i+1),title:i===0?'':'Title '+(i+1),status:'queued',attempt:0}));
       s.addBatch({id,folder:id,root:NEW_ROOT,mode:'image_title',paused:false,createdAt:Date.now(),exportAttempt:0,entries,
         ...(id==='late'?{flow:{revision:HuiList.revision,kind:'download',state:'stopped',pages:{},excluded:[]}}:{})});
       return changed();
