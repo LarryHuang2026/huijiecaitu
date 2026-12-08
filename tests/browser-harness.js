@@ -10,8 +10,10 @@ function suite({extraArgs=[],extensionPath=extension}={}) {
   fs.mkdirSync(defaultProfile,{recursive:true}); fs.mkdirSync(downloads);
   fs.writeFileSync(path.join(defaultProfile,'Preferences'), JSON.stringify({ download:{ default_directory:downloads, prompt_for_download:false, directory_upgrade:true } }));
   let context;
-  const executable = process.env.HUI_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
-  const branded = path.basename(executable).toLowerCase() === "chrome.exe";
+  const executable = process.env.HUI_BROWSER || (process.platform === 'darwin'
+    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    : 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe');
+  const branded = /^(chrome(?:\.exe)?|google chrome)$/i.test(path.basename(executable));
   async function launch() {
     context = await chromium.launchPersistentContext(profile,{
       executablePath: executable,

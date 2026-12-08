@@ -355,7 +355,8 @@
       visibleCardsInStore:cards.filter(n=>n.closest(temuStore) && visible(n)).length,
       gridsInStore:grids.filter(n=>n.closest(temuStore)).length};
   }
-  const yieldPage=()=>globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise(resolve=>setTimeout(resolve,0));
+  // Background tasks give the host page's own work priority between scan slices.
+  const yieldPage=()=>globalThis.scheduler?.postTask ? globalThis.scheduler.postTask(()=>{}, {priority:'background'}) : new Promise(resolve=>setTimeout(resolve,0));
   async function sliced(steps, current) {
     if(!current()) return null;
     for(let until=performance.now()+8, i=0;;) {

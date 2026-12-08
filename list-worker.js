@@ -50,7 +50,8 @@ function collectList(s,rows) {
   return count;
 }
 function enqueueList(s,b,rows,loc) {
-  rows=rows.filter(x=>!b.flow.excluded.includes(x.key));
+  const excluded=new Set(b.flow.excluded);
+  rows=rows.filter(x=>!excluded.has(x.key));
   const capacity=b.flow.kind==='collect'?b.entries.length+Math.max(0,5000-s.items.length):5000;
   const saved=new Set(b.flow.kind==='collect'?s.items.map(x=>x.key):[]);
   const newRows=L.intake(b,rows,capacity,saved);

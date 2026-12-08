@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright-core');
 const {suite}=require('./browser-harness');
 
-const executablePath=process.env.HUI_BROWSER || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const executablePath=process.env.HUI_BROWSER || (process.platform==='darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'C:/Program Files/Google/Chrome/Application/chrome.exe');
 process.env.HUI_BROWSER=executablePath;
 const offline=['--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND'];
 const asset='https://img.kwcdn.com/product/open/benchmark.png';
