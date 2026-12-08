@@ -1,6 +1,7 @@
 'use strict';
 const S=HuiShop;
 const executionWaitMs=8000;
+const refreshAfterProducts=750;
 const waitingForShop='正在等待确认原店铺商品区；已收录的图片仍可继续下载';
 const leftShopPage='当前标签已离开本批记录的店铺分页；请返回原分页或已记录的下一页后继续';
 const shopAccessPaused='Temu 限制访问，整店任务已暂停；请重新打开原店铺商品页后继续';
@@ -133,6 +134,8 @@ function finishShopPage(sh,page) {
   } else if(sh.gaps) delete sh.gaps[page];
   delete sh.coverage;
   delete sh.checkpoint;
+  delete sh.refresh;
+  delete sh.refreshVerified;
   delete sh.reconnectTried;
 }
 // Reconcile committed navigation before a new document can submit any scans.
@@ -314,6 +317,16 @@ async function shopCommand(m,sender) {
     const tab=await chrome.tabs.get(sender.tab.id).catch(()=>null);
     const live=S.route(tab?.url), from=S.route(sender.url);
     if(!live || !from || live.scope!==from.scope || live.page!==from.page) return result({job:null});
+    const refresh=b.flow.shop.refresh;
+    if(refresh) {
+      if(!shopTabStable(tab) || !shopLocation(b,tab.url) || !sender.documentId ||
+         sender.documentId===refresh.from || C.url(sender.url)!==C.url(tab.url)) return result({job:null});
+      const current=s.editBatch(b), sh=current.flow.shop;
+      delete sh.refresh;
+      sh.lastSignal=Date.now();
+      current.flow.reason=waitingForShop;
+      return changed({job:shopJob(current)});
+    }
     const state=await advanceShop(s,b,tab,false);
     const current=findBatch(s,b.id);
     const value={job:shopTabStable(tab) && watching(current) && !current.flow.shop.turn && !current.flow.shop.opening && shopLocation(current,tab.url)?shopJob(current):null};
@@ -355,7 +368,7 @@ async function shopCommand(m,sender) {
         if(!verified||verified.opening!==opening) throw Error(resumeShopError(b.flow,[tab]));
         b=s.editBatch(b); sh=b.flow.shop;
         if(!opening && isTurnTarget(b,snap.link)) {finishShopPage(sh,sh.turn.from); sh.page=sh.turn.to;}
-        delete sh.turn; delete sh.opening; delete sh.reconnectTried;
+        delete sh.turn; delete sh.opening; delete sh.refresh; delete sh.reconnectTried;
         Object.assign(b.flow,{tabId,tabSession,state:'running',reason:!opening&&!snap.area?waitingForShop:''});
         Object.assign(sh,{epoch:crypto.randomUUID(),pageUrl:S.pageUrl(opening||snap.link),version:S.version,lastSignal:Date.now()}); b.paused=false;
         if(opening) sh.opening={epoch:sh.epoch,source,url:opening};
@@ -375,7 +388,7 @@ async function shopCommand(m,sender) {
         Object.assign(previous.flow,{state:'running',reason:''}); previous.paused=false;
         Object.assign(sh,{version:S.version,page:snap.loc.page,pageUrl:S.pageUrl(opening||snap.link),epoch:crypto.randomUUID(),finishedPages:[],lastSignal:Date.now()});
         if(sh.coverage?.unknown || sh.coverage?.pending.length) (sh.gaps ||= {})[sh.coverage.page]={pending:sh.coverage.pending,unknown:sh.coverage.unknown,issues:sh.coverage.issues||{}};
-        delete sh.coverage; delete sh.checkpoint; delete sh.reachedEnd; delete sh.landmarkEnd; delete sh.turn; delete sh.opening; delete sh.scan; delete sh.reconnectTried;
+        delete sh.coverage; delete sh.checkpoint; delete sh.reachedEnd; delete sh.landmarkEnd; delete sh.turn; delete sh.opening; delete sh.refresh; delete sh.refreshVerified; delete sh.scan; delete sh.reconnectTried;
         if(opening) sh.opening={epoch:sh.epoch,source,url:opening};
         log(s,'从第一页继续收录同店商品 · '+snap.loc.id,previous);
         return changed(shopJob(previous));
@@ -402,7 +415,7 @@ async function shopCommand(m,sender) {
   const response=await transaction(async s=>{
     let b=flowAt(s,tabId), sh=b?.flow.shop;
     if(!sh||b.id!==m.id||sh.epoch!==m.epoch) return result({follow:false});
-    if(sh.turn || sh.opening) return result({follow:false});
+    if(sh.turn || sh.opening || sh.refresh) return result({follow:false});
     const pause=why=>{suspendFlow(s,b,why); return changed({follow:false});};
     const liveTab=await chrome.tabs.get(tabId).catch(()=>null);
     if(!liveTab) return pause('来源标签已关闭');
@@ -441,7 +454,7 @@ async function shopCommand(m,sender) {
     // A steady heartbeat has no persistent changes. Avoid copying coverage
     // arrays just to acknowledge it or authorize another scroll.
     if(!needsSession && now-sh.lastSignal<3800 && b.flow.reason===waiting && sh.pageUrl===pageUrl &&
-       !coverageChanged && !scanChanged && ['wait','scroll','more'].includes(m.action)) {
+       !coverageChanged && !scanChanged && ['wait','scroll'].includes(m.action)) {
       return result({follow:true,action:m.area?m.action:'wait'});
     }
     b=s.editBatch(b); sh=b.flow.shop;
@@ -465,6 +478,20 @@ async function shopCommand(m,sender) {
       if(saved && (saved.page!==last?.page || saved.key!==last?.key || saved.documentId!==last?.documentId || Math.abs(saved.offset-last.offset)>4)) {
         sh.checkpoint=saved; dirty=true;
       }
+    }
+    const verifiedCount=coverage?.verified.length || 0;
+    if(m.action==='more' && loc.kind==='temu' && m.area && scan?.control==='more' &&
+       scan.moreNew>0 && sh.checkpoint?.page===loc.page && sender.documentId &&
+       liveTab.active && liveTab.status==='complete' && verifiedCount-(sh.refreshVerified||0)>=refreshAfterProducts) {
+      // Commit the existing checkpoint before replacing the accumulating DOM.
+      // The old document is no longer allowed to attach or send scans.
+      sh.epoch=crypto.randomUUID();
+      sh.refresh={from:sender.documentId,url:C.url(liveTab.url)};
+      sh.refreshVerified=verifiedCount;
+      sh.lastSignal=now;
+      b.flow.reason='已保存进度，正在刷新当前店铺分页';
+      log(s,b.flow.reason,b);
+      return changed({follow:false,refresh:sh.epoch});
     }
     const gaps=S.outstanding(sh), incomplete=gaps.unknown||gaps.count>0;
     const diagnose=reason=>reason+(sh.scan?' · '+S.scanSummary(sh.scan):'');
@@ -507,6 +534,22 @@ async function shopCommand(m,sender) {
     if(b?.id!==m.id || b.flow.shop?.turn?.epoch!==m.epoch) return result();
     return recoverShopTurn(s,b,true);
   });
+  if(response.refresh) await transaction(async s=>{
+    const b=flowAt(s,tabId), sh=b?.flow.shop;
+    if(b?.id!==m.id || sh?.epoch!==response.refresh || !sh.refresh) return result();
+    const live=await getShopTab(tabId);
+    if(!shopTabStable(live) || !live.active || C.url(live.url)!==sh.refresh.url) {
+      suspendFlow(s,b,'刷新前来源标签已变化，已保留断点');
+      return changed();
+    }
+    try {
+      await chrome.tabs.reload(tabId);
+      return result();
+    } catch {
+      suspendFlow(s,b,'无法刷新店铺标签，已保留断点');
+      return changed();
+    }
+  });
   if(response.queued||!response.follow) kick();
   return {follow:response.follow,action:response.action,recheck:response.recheck};
 }
@@ -516,6 +559,7 @@ async function shopSilenceReason(b) {
   if(!tab) return sourceClosed;
   if(tab.discarded || tab.frozen) return sourceSuspended;
   if(!tab.pendingUrl && tab.status!=='loading' && L.temuAccessDenied(tab.url)) return shopAccessPaused;
+  if(sh.refresh) return '刷新后未确认来源页，已暂停并保留断点';
   if(sh.opening) return '等待原店铺记录的分页打开超时；原批次已保留';
   if(sh.turn) return '已记录下一页（'+sh.turn.to+'），但未确认已到达；原批次已保留';
   if(tab.pendingUrl || tab.status==='loading') return '来源标签仍在加载或切换页面，等待超时；原批次已保留';
@@ -537,7 +581,7 @@ async function expireShops() {
     const stale=s.batches.filter(b=>watching(b)&&b.flow.shop&&Date.now()-shopSignal(b)>S.maxSilence);
     for(let b of stale) {
       let sh=b.flow.shop; const tab=await getShopTab(b.flow.tabId);
-      if(!sh.reconnectTried && !sh.turn && !sh.opening && shopTabStable(tab) && tab.status==='complete' &&
+      if(!sh.reconnectTried && !sh.turn && !sh.opening && !sh.refresh && shopTabStable(tab) && tab.status==='complete' &&
          !tab.discarded && !tab.frozen && shopLocation(b,tab.url)) {
         b=s.editBatch(b); sh=b.flow.shop;
         sh.reconnectTried=true;
@@ -576,7 +620,7 @@ async function reconnectShop(tab,job,requestedAt) {
 }
 const currentShopJob=(b,job)=>{
   const sh=b?.flow.shop;
-  return b?.id===job.id && sh?.epoch===job.epoch && sh.page===job.page && !sh.turn && !sh.opening;
+  return b?.id===job.id && sh?.epoch===job.epoch && sh.page===job.page && !sh.turn && !sh.opening && !sh.refresh;
 };
 const currentShopTab=(tabId,job)=>transaction(async s=>{
     const b=flowAt(s,tabId);

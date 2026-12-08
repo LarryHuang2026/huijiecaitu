@@ -246,7 +246,7 @@ function checkListTab(tabId, url) {
       if(tab) {
         const r=await advanceShop(s,b,tab,false);
         const current=findBatch(s,b.id), sh=current.flow.shop;
-        const job=watching(current)&&shopTabStable(tab)&&!sh.turn&&!sh.opening&&shopLocation(current,tab.url)?shopJob(current):null;
+        const job=watching(current)&&shopTabStable(tab)&&!sh.turn&&!sh.opening&&!sh.refresh&&shopLocation(current,tab.url)?shopJob(current):null;
         return r.changed?changed({job}):result({job});
       }
     }

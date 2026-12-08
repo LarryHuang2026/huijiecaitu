@@ -1,5 +1,7 @@
 (() => {
   'use strict';
+  if(globalThis.huiCaptureInstalled) return;
+  globalThis.huiCaptureInstalled=true;
   const C = HuiCore;
   const cards = '[data-product-id],[data-item-id],article,li,[class*="product-card" i],[class*="goods-card" i]';
   const titles = '[data-product-title],[data-testid*="title" i],[class*="product-title" i],[class*="goods-title" i],h2,h3,[itemprop="name"]';
@@ -9,7 +11,13 @@
   let notice;
   let timer;
   let gesture, picked;
-  const toggle = value => { gesture=picked=null; enabled = value === true; document.documentElement?.classList.toggle('click-image-extension-on', enabled); };
+  const syncCursor=()=>document.documentElement?.classList.toggle('click-image-extension-on',enabled);
+  const toggle=value=>{
+    gesture=picked=null;
+    enabled=value===true;
+    syncCursor();
+  };
+  if(!document.documentElement) document.addEventListener('DOMContentLoaded',syncCursor,{once:true});
   chrome.runtime.onMessage.addListener((message,sender)=>{
     if(message?.type!=='CAPTURE_CHANGED' || sender.id!==chrome.runtime.id || sender.tab) return;
     revision++;

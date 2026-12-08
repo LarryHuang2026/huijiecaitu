@@ -16,6 +16,40 @@ const captureReady = (async () => {
 })();
 captureReady.catch(e => console.error('[绘界采图] 无法初始化采集权限', e));
 
+const captureScriptId='hui-click-capture';
+const captureFiles=['core.js','content.js'];
+const captureStyles=['content.css'];
+let captureUpdates=Promise.resolve();
+function syncCaptureScripts({updateTabs=false}={}) {
+  const request=captureUpdates.then(async()=>{
+    const {enabled}=await chrome.storage.local.get('enabled');
+    const registered=await chrome.scripting.getRegisteredContentScripts({ids:[captureScriptId]});
+    if(enabled===true && !registered.length) {
+      await chrome.scripting.registerContentScripts([{
+        id:captureScriptId,matches:['<all_urls>'],js:captureFiles,css:captureStyles,
+        runAt:'document_start',allFrames:true,persistAcrossSessions:true
+      }]);
+    } else if(enabled!==true && registered.length) {
+      await chrome.scripting.unregisterContentScripts({ids:[captureScriptId]});
+    }
+    if(!updateTabs) return;
+    const tabs=await chrome.tabs.query({});
+    await Promise.allSettled(tabs.filter(tab=>tab.id!==undefined).map(async tab=>{
+      const target={tabId:tab.id,allFrames:true};
+      if(enabled===true) {
+        await Promise.allSettled([
+          chrome.scripting.insertCSS({target,files:captureStyles}),
+          chrome.scripting.executeScript({target,files:captureFiles,injectImmediately:true})
+        ]);
+      }
+      await chrome.tabs.sendMessage(tab.id,{type:'CAPTURE_CHANGED',enabled:enabled===true}).catch(()=>{});
+      if(enabled!==true) await chrome.scripting.removeCSS({target,files:captureStyles}).catch(()=>{});
+    }));
+  });
+  captureUpdates=request.catch(()=>{});
+  return request;
+}
+
 const transaction = createStateStore(chrome.storage.local);
 function log(s, message, batch, number) {
   const logs=s.editLogs();
@@ -163,9 +197,7 @@ async function command(m, sender) {
   if (m.type === 'ENABLE') {
     const enabled=m.enabled===true;
     await transaction(s=>{s.setEnabled(enabled); return changed();});
-    const tabs=await chrome.tabs.query({});
-    await Promise.allSettled(tabs.filter(tab=>tab.id!==undefined).map(tab=>
-      chrome.tabs.sendMessage(tab.id,{type:'CAPTURE_CHANGED',enabled})));
+    await syncCaptureScripts({updateTabs:true});
     return {};
   }
   if (m.type === 'EDIT') return transaction(s => {
@@ -360,6 +392,7 @@ async function reconcile() {
         if (item) current.downloadId = item.id;
         if (outcome.status === 'done') {
           current.receipt = current.blob;
+          current.confirmedAt = Date.now();
           if(b.lastExport || b.exportJob) markExportDirty(b);
         }
         Object.assign(current, outcome);
@@ -378,30 +411,37 @@ function reconcileSavedWorkbooks(id) {
   if (id===undefined) checkAllWorkbooks=true; else workbookEvents.add(id);
   return drainWorkbookChecks();
 }
+const legacyMissingWorkbookHistory=value=>typeof value==='string' &&
+  value.startsWith('无法核实 Excel 的浏览器下载记录（不代表文件已删除）');
 function drainWorkbookChecks() {
   if (checkingWorkbooks) return checkingWorkbooks;
   return checkingWorkbooks=(async()=>{
     while(checkAllWorkbooks || workbookEvents.size) {
       const ids=checkAllWorkbooks?null:new Set(workbookEvents);
       checkAllWorkbooks=false; workbookEvents.clear();
-      const records=await transaction(s=>result(s.batches.filter(b=>b.lastExport?.path && !b.lastExport.unavailable && !b.exportJob && !b.exportRequested)
+      const records=await transaction(s=>result(s.batches
+        .filter(b=>b.lastExport?.path && (!b.lastExport.unavailable || legacyMissingWorkbookHistory(b.lastExport.unavailable)) && !b.exportJob && !b.exportRequested)
         .filter(b=>!ids || ids.has(b.lastExport.downloadId))
         .map(b=>({bid:b.id,...b.lastExport}))));
       const updates=[];
       for(const record of records) {
         const item=await search(record);
-        const error=!item?'无法核实 Excel 的浏览器下载记录（不代表文件已删除）'
-          : C.resultOf(item,record.path)?.status!=='done'?'浏览器未确认 Excel 仍在原保存路径':'';
-        if(error || record.downloadId!==item?.id) updates.push({record,id:item?.id,error});
+        const error=item && C.resultOf(item,record.path)?.status!=='done'?'浏览器未确认 Excel 仍在原保存路径':'';
+        const historyMissing=!item;
+        if(error || legacyMissingWorkbookHistory(record.unavailable) || historyMissing!==Boolean(record.historyMissing) || item && record.downloadId!==item.id) {
+          updates.push({record,id:item?.id,error,historyMissing});
+        }
       }
       if(!updates.length) continue;
       await transaction(s=>{
         let dirty=false;
-        for(const {record,id,error} of updates) {
+        for(const {record,id,error,historyMissing} of updates) {
           let b=findBatch(s,record.bid), saved=b?.lastExport;
           if(!saved || saved.at!==record.at || saved.downloadId!==record.downloadId || b.exportJob || b.exportRequested) continue;
           b=s.editBatch(b); saved=b.lastExport;
           if(Number.isInteger(id)) saved.downloadId=id;
+          if(historyMissing) saved.historyMissing=true; else delete saved.historyMissing;
+          if(legacyMissingWorkbookHistory(saved.unavailable)) delete saved.unavailable;
           if(error) {saved.unavailable=error+'，可重新导出。'; log(s,saved.unavailable,b);}
           dirty=true;
         }
@@ -460,7 +500,11 @@ async function workbook(b) {
       if (check?.status === 'done') {
         validated.push(entry);
         if (item.id !== entry.downloadId) recovered.push({ id:entry.id, downloadId:item.id });
-      } else stale.push({ id: entry.id, error: check?.error || '找不到可核实的浏览器下载记录；未写入 Excel（文件可能仍在）' });
+      } else if (!item && (entry.confirmedAt || entry.receipt) && entry.path) {
+        // Browser history can be erased without deleting a file. This entry
+        // already passed the download and path checks when it was saved.
+        validated.push(entry);
+      } else stale.push({ id: entry.id, error: check?.error || '找不到已保存的核对回执；未写入 Excel' });
     }
     if (stale.length || recovered.length) await transaction(s => {
       const batch = s.editBatch(findBatch(s,b.id));
@@ -556,6 +600,7 @@ function kick() {
 }
 async function boot() {
   await captureReady;
+  await syncCaptureScripts().catch(e=>report(e,'注册收藏脚本'));
   if (!await chrome.alarms.get(ALARM)) await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
   reconcileSavedWorkbooks();
   kick();

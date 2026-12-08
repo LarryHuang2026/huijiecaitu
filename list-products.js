@@ -301,7 +301,19 @@
     // is not authority: require a single visible native list and a positive
     // claim on every eligible card, including two distinct product IDs.
     if(kind==='temu' && !grids.length && root.HuiShop?.route(doc.URL)?.kind==='temu') {
-      const natural=[...doc.querySelectorAll(temuStoreGrid)].filter(grid=>grid.closest(temuMain) && eligible(grid));
+      let natural=[...doc.querySelectorAll(temuStoreGrid)].filter(grid=>grid.closest(temuMain) && eligible(grid));
+      if(!natural.length) {
+        // Discover a replacement grid without depending on its class name.
+        // Only sibling native cards in one visible group may qualify below.
+        const parents=new Map();
+        for(const card of doc.querySelectorAll(temuMain+' '+temuMallCard)) {
+          yield;
+          const parent=card.parentElement;
+          if(!parent || parent.closest(temuMallCard) || excludedTemuCard(card)) continue;
+          parents.set(parent,(parents.get(parent)||0)+1);
+        }
+        natural=[...parents].filter(([parent,count])=>count>=2 && eligible(parent)).map(([parent])=>parent);
+      }
       if(natural.length===1 && !natural[0].closest(temuStore)) {
         const grid=natural[0], store=grid.closest(temuMain);
         const competing=[...store.querySelectorAll(temuAllCards)].some(n=>!grid.contains(n)&&eligible(n));

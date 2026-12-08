@@ -218,6 +218,7 @@ function batchCard(b, details) {
   excel.append(el('strong','Excel：' + (b.mode === 'image_title' && open ? (f.shop?'到达可确认的末页或手动结算后导出成功项':'停止并结算后导出成功项') : b.mode === 'image_title' && empty ? '未生成（0 张保存成功）' : excelLabels[p.excel])));
   if (empty) excel.append(el('p',emptyResult(b,p)));
   if (b.lastExport) excel.append(el('p', (b.lastExport.unavailable?'原保存路径：':'最近一次保存 ' + p.exported + ' / ' + p.total + ' 条：') + b.lastExport.path));
+  if(b.lastExport?.historyMissing) excel.append(el('p','浏览器下载历史已不可用。上次保存结果仍保留，当前文件请在原保存路径查看。'));
   const excelError=b.exportError || b.lastExport?.unavailable;
   if (excelError && p.excel !== 'complete') { const error = el('p',excelError); error.dataset.error = true; excel.append(error); }
   if (!collecting) batch.append(excel);

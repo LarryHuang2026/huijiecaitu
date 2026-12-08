@@ -24,19 +24,8 @@
   },
   "content_scripts": [
     {
-      "matches": [
-        "<all_urls>"
-      ],
-      "js": ["core.js", "content.js"],
-      "css": [
-        "content.css"
-      ],
-      "run_at": "document_start",
-      "all_frames": true
-    },
-    {
       "matches": ["*://*.temu.com/*", "*://*.amazon.com/*", "*://*.amazon.ca/*", "http://127.0.0.1/*", "http://localhost/*"],
-      "js": ["list-core.js", "shop-core.js", "list-products.js", "list-content.js", "shop-content.js"],
+      "js": ["core.js", "list-core.js", "shop-core.js", "list-products.js", "list-content.js", "shop-content.js"],
       "run_at": "document_start"
     }
   ]

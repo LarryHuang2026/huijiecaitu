@@ -569,6 +569,6 @@
     requestJob().then(r=>{if(r?.job && life===pageLife && revision===wakeRevision && !run) wake(r.job);}).catch(()=>{});
   }
   attach();
-  window.addEventListener('pageshow',e=>{if(e.persisted) attach();});
+  window.addEventListener('pageshow',()=>{if(!run) attach();});
   window.addEventListener('pagehide',()=>{pageLife++; clearPin();stop();});
 })();
