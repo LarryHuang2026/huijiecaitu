@@ -15,10 +15,11 @@
   }
   const orderLabel=value=>({created:'正在确认订单',pending_payment:'等待支付',paid:'支付成功，正在开通',license_issued:'会员已开通',closed:'订单已关闭',refunded:'订单已退款'}[value] || '订单状态未知');
   const run=fn=>async event=>{
-    event.currentTarget.disabled=true;
+    const button=event.currentTarget;
+    button.disabled=true;
     $('member-error').hidden=true;
     try {await fn();} catch(error) {showError(error);}
-    finally {event.currentTarget.disabled=false;}
+    finally {button.disabled=false;}
   };
   function describe(s) {
     if(s.status==='signed_out') return '登录后可购买或兑换整店下载会员';
