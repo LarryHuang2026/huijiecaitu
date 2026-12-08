@@ -107,13 +107,22 @@
       clearTimeout(pollTimer);await rpc('MEMBER_PENDING_ORDER');if(order!==current) return;clearOrder();await render();return;
     }
     if(result.state==='pending_payment' && result.expires_at) deadline=result.expires_at;
-    if(['closed','refunded'].includes(result.state) || Date.now()>=deadline) {clearTimeout(pollTimer);return;}
+    if(['closed','refunded'].includes(result.state)) {clearOrder();await render();return;}
+    if(Date.now()>=deadline) {clearTimeout(pollTimer);return;}
     wait=Math.min(wait*1.5,12000);
     pollTimer=setTimeout(()=>checkOrder().catch(showError),wait);
   }
   async function purchase(channel) {
+    if(order) throw Error('已有未完成的支付订单，请继续支付或关闭');
     clearTimeout(pollTimer);
-    order=await rpc('MEMBER_ORDER',{channel});
+    try {order=await rpc('MEMBER_ORDER',{channel});}
+    catch(error) {
+      // A timed-out response can still have created an order at the gateway.
+      // Recover it before allowing the user to try creating another one.
+      await render().catch(()=>{});
+      if(order) return;
+      throw error;
+    }
     orderOwner=state.userId || state.me?.user_id;
     deadline=order.expiresAt;wait=1500;
     drawQr(order.qrContent);

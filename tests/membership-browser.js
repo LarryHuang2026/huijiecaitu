@@ -21,6 +21,16 @@ const {unzipSync}=require('../vendor/fflate');
   const auth=createAuth({db,secret,mailer}),admin=createAdmin({db,secret}),payments=createPayments({db,provider});
   const keys=crypto.generateKeyPairSync('ed25519');
   const api=createApi({db,auth,admin,payments,adminToken,privateKey:keys.privateKey.export({type:'pkcs8',format:'pem'})});
+  let dropNextOrderResponse=false;
+  const handler=api.listeners('request')[0];
+  api.removeAllListeners('request');
+  api.on('request',(req,res)=>{
+    if(dropNextOrderResponse && req.method==='POST' && req.url==='/api/orders') {
+      dropNextOrderResponse=false;
+      res.end=function(){res.destroy();return res;};
+    }
+    handler(req,res);
+  });
   const jpeg=fs.readFileSync(path.join(__dirname,'test.jpg'));
   let failImages=false;
   const site=http.createServer((req,res)=>{
@@ -93,10 +103,11 @@ const {unzipSync}=require('../vendor/fflate');
     assert.equal((await h.rpc('MEMBER_REDEEM',{code})).status,'active');
     const popup=await h.context.newPage();
     await popup.goto(h.ext+'/popup.html#member');
+    dropNextOrderResponse=true;
     await popup.locator('#member-wechat').click();
     await popup.locator('#member-order').waitFor({state:'visible'});
     await t.wait(()=>popup.locator('#member-wechat').isEnabled(),'成功操作后按钮恢复');
-    assert.equal(await popup.locator('#member-order-status').textContent(),'请扫码支付');
+    assert.equal(await popup.locator('#member-order-status').textContent(),'等待支付','下单响应丢失后恢复已有订单');
     await popup.locator('#member-devices button').click();
     await popup.locator('#member-login').waitFor({state:'visible'});
     assert.equal(await popup.locator('#member-order').isHidden(),true,'解绑当前设备后旧订单不可见');
