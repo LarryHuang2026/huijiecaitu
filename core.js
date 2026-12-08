@@ -18,8 +18,9 @@
     return m ? { key: 'pexels:' + m[1], original: u.origin + u.pathname } : null;
   }
   function capture(input, base) {
+    const source = url(base);
     const preview = url(input.preview, base);
-    const usable = value => value && value !== url(base) && !/\.(?:html?|php)(?:\?|$)/i.test(value);
+    const usable = value => value && value !== source && !/\.(?:html?|php)(?:\?|$)/i.test(value);
     const raw = (Array.isArray(input.candidates) ? input.candidates.slice(0, 24) : []).map(x => url(x, base)).filter(usable);
     const pex = [preview, ...raw].filter(usable).map(pexels).find(Boolean);
     const candidates = [...new Set([...(pex ? [pex.original] : []), ...raw, preview].filter(usable))]
@@ -28,7 +29,7 @@
     const title = cleanTitle(input.title);
     return { key: pex?.key || candidates[0], candidates, preview: usable(preview) ? preview : candidates[0], title,
       titleSource: title && ['商品标题','图片描述','页面标题'].includes(input.titleSource) ? input.titleSource : '',
-      pageUrl: url(input.pageUrl, base) || url(base), pexelsOriginal: pex?.original || '',
+      pageUrl: url(input.pageUrl, base) || source, sourceOrigin:source ? new URL(source).origin : '', pexelsOriginal: pex?.original || '',
       previewArea: Math.min(1e9, Math.max(0, Number(input.previewArea) || 0)) };
   }
   function cleanTitle(v) { return String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 500); }

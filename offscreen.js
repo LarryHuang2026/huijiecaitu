@@ -43,14 +43,15 @@ function localHost(host) {
     a===100 && b>=64 && b<=127 || a===169 && b===254 ||
     a===172 && b>=16 && b<=31 || a===192 && b===168 || a===198 && (b===18 || b===19);
 }
-function canFetchImage(url,pageUrl) {
+function canFetchImage(url,sourceOrigin) {
   const target=new URL(url);
   if(!localHost(target.hostname)) return true;
-  // A user browsing a local gallery may download from that same local origin.
-  return Boolean(pageUrl && HuiCore.url(pageUrl) && new URL(pageUrl).origin===target.origin);
+  // The worker records the document origin. An image's surrounding link
+  // can point elsewhere and cannot authorize a local request.
+  return sourceOrigin===target.origin;
 }
-async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, pageUrl) {
-  if(!canFetchImage(url,pageUrl)) throw Error('已拒绝跨站的本地图片地址');
+async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceOrigin) {
+  if(!canFetchImage(url,sourceOrigin)) throw Error('已拒绝跨站的本地图片地址');
   const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(Math.max(1, Math.min(12000, fetchDeadline - Date.now()))), referrerPolicy: 'no-referrer', redirect:'error' });
   const error = !response.ok ? 'HTTP ' + response.status
     : /^(?:text\/|application\/(?:json|xml|xhtml))/i.test(response.headers.get('content-type') || '') ? '服务器返回网页或文本，不是图片'
@@ -113,7 +114,7 @@ async function bestImage(entry) {
   const errors = [];
   if (entry.pexelsOriginal) {
     try {
-      const result = await readImage(entry.pexelsOriginal, deadline, deadline,0,entry.pageUrl);
+      const result = await readImage(entry.pexelsOriginal, deadline, deadline,0,entry.sourceOrigin);
       if (result.width * result.height < entry.previewArea) throw Error('原图候选小于网页预览');
       return { width: result.width, height: result.height, ext: result.ext, url: hold(result.blob), quality: 'Pexels 原图路径' };
     } catch (e) { errors.push('原图：' + e.message); }
@@ -126,7 +127,7 @@ async function bestImage(entry) {
     const url=alternatives[i], now=Date.now();
     const slice=Math.max(2500,Math.ceil((deadline-now)/(alternatives.length-i)));
     try {
-      const item=await readImage(url,Math.min(deadline,now+slice),deadline,best ? best.width*best.height : 0,entry.pageUrl);
+      const item=await readImage(url,Math.min(deadline,now+slice),deadline,best ? best.width*best.height : 0,entry.sourceOrigin);
       if(item) best=item;
     } catch (e) { errors.push(new URL(url).hostname + '：' + e.message); }
   }

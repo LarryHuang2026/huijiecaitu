@@ -313,7 +313,8 @@
     try {
       let snapshot=r.snapshot;
       if(!fresh(r,snapshot) || snapshot.assets!==r.watch.assets() || performance.now()>=r.auditAt) {
-        if(performance.now()>=r.auditAt) {
+        const audit=r.auditBeforeLeaving || performance.now()>=r.auditAt;
+        if(audit) {
           r.watch.cache.reset();
           r.auditAt=performance.now()+rescanAfter;
         }
@@ -338,6 +339,8 @@
           return schedule(r);
         }
         if(snapshot.invalidatePin) clearPin();
+        snapshot.fullAudit=Boolean(audit);
+        r.auditBeforeLeaving=false;
         r.snapshot=snapshot;
       }
       r.unstableSince=0;
@@ -409,7 +412,8 @@
       }
       // Only navigate/finish against a fresh complete read, even if no mutation
       // fired for a layout or stylesheet change.
-      if(['next','end'].includes(action) && performance.now()-snapshot.readAt>tick) {
+      if(['next','end'].includes(action) && (!snapshot.fullAudit || performance.now()-snapshot.readAt>tick)) {
+        r.auditBeforeLeaving=true;
         r.snapshot=null;
         return schedule(r);
       }

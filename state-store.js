@@ -9,6 +9,7 @@ const STATE_LOGS = 'huiLogsV2';
 const STATE_CHUNK = 64;
 const batchKey = id => 'huiBatchV2:' + id;
 const chunkKey = (id,i) => 'huiEntriesV2:' + id + ':' + i;
+const itemChunkKey = i => 'huiItemRowsV2:' + i;
 const chunkCount = n => Math.ceil(n/STATE_CHUNK);
 const version = () => crypto.randomUUID();
 
@@ -38,7 +39,11 @@ function createStateStore(storage) {
       await storage.set(writes);
       return {index, items, logs, enabled:values.enabled===true, batches:batches.map(b=>({...b,root:'绘界下图'}))};
     }
-    const keys=[STATE_ITEMS,STATE_LOGS];
+    const keys=[STATE_LOGS];
+    const chunkedItems=Number.isSafeInteger(index.itemCount) && index.itemCount>=0;
+    if(chunkedItems) {
+      for(let i=0;i<chunkCount(index.itemCount);i++) keys.push(itemChunkKey(i));
+    } else keys.push(STATE_ITEMS);
     for(const {id,count} of index.batches) {
       keys.push(batchKey(id));
       for(let i=0;i<chunkCount(count);i++) keys.push(chunkKey(id,i));
@@ -62,8 +67,16 @@ function createStateStore(storage) {
       }
       return {...meta,entries};
     });
-    if(!Array.isArray(stored[STATE_ITEMS])||!Array.isArray(stored[STATE_LOGS])) throw Error('扩展存储不完整，未修改原记录');
-    return {index,batches:records,items:stored[STATE_ITEMS],logs:stored[STATE_LOGS],enabled:values.enabled===true};
+    const items=chunkedItems?[]:stored[STATE_ITEMS];
+    if(chunkedItems) for(let i=0;i<chunkCount(index.itemCount);i++) {
+      const rows=stored[itemChunkKey(i)];
+      if(!Array.isArray(rows) || rows.length!==Math.min(STATE_CHUNK,index.itemCount-i*STATE_CHUNK)) {
+        throw Error('收藏记录存储不完整，未修改原记录');
+      }
+      items.push(...rows);
+    }
+    if(!Array.isArray(items) || !Array.isArray(stored[STATE_LOGS])) throw Error('扩展存储不完整，未修改原记录');
+    return {index,batches:records,items,logs:stored[STATE_LOGS],enabled:values.enabled===true};
   }
 
   return function transaction(fn) {
@@ -123,8 +136,20 @@ function createStateStore(storage) {
       if(!edits.size && items===base.items && logs===base.logs && enabled===base.enabled) return reply.value;
       const writes={};
       const oldIndex=new Map(base.index.batches.map(row=>[row.id,row]));
-      const index={items:base.index.items,logs:base.index.logs,batches:batches.map(b=>edits.has(b.id)?{id:b.id,count:b.entries.length,version:version()}:oldIndex.get(b.id))};
-      if(items!==base.items) {index.items=version(); writes[STATE_ITEMS]=items;}
+      const index={...base.index,batches:batches.map(b=>edits.has(b.id)?{id:b.id,count:b.entries.length,version:version()}:oldIndex.get(b.id))};
+      if(items!==base.items) {
+        index.items=version();
+        index.itemCount=items.length;
+        const size=chunkCount(items.length);
+        for(let i=0;i<size;i++) {
+          const start=i*STATE_CHUNK;
+          const rows=items.slice(start,start+STATE_CHUNK);
+          const oldLength=Math.max(0,Math.min(STATE_CHUNK,base.items.length-start));
+          if(base.index.itemCount===undefined || rows.length!==oldLength ||
+             rows.some((row,offset)=>row!==base.items[start+offset])) writes[itemChunkKey(i)]=rows;
+        }
+        for(let i=size;i<chunkCount(base.index.itemCount||0);i++) writes[itemChunkKey(i)]=[];
+      }
       if(logs!==base.logs) {index.logs=version(); writes[STATE_LOGS]=logs;}
       if(enabled!==base.enabled) writes.enabled=enabled;
       for(const edit of edits.values()) {

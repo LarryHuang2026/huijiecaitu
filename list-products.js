@@ -36,16 +36,39 @@
   const roles = ['id','class','data-testid','data-role','data-image-role','aria-label'];
   const adRole = /(?:^|[^a-z0-9])(?:sponsored|advertisement|ad-slot|ad-card|ad-placement|promo-banner)(?:[^a-z0-9]|$)/i;
   const flag = (node, rule) => roles.some(attr=>rule.test(node.getAttribute(attr) || ''));
+  const noise=node=>node.matches(visibility) || flag(node,L.assetNoise);
   const noiseOnPath = (node, end) => {
     for (let n=node; n; n=n.parentElement) {
-      if (n.matches(visibility) || flag(n,L.assetNoise)) return true;
+      if (noise(n)) return true;
       if (n === end) break;
     }
     return false;
   };
-  function isAd(card) {
-    if (card.closest(ad) || card.querySelector(ad)) return true;
-    for (let n=card; n; n=n.parentElement) if (flag(n,adRole)) return true;
+  // Share the result for common ancestors within a scan. Card results can
+  // outlive one pass, but ancestor results are rebuilt for every new pass.
+  function memoPath(matches) {
+    const visited=new WeakMap();
+    return node=>{
+      const path=[];
+      let found=false;
+      for(let n=node;n;n=n.parentElement) {
+        if(visited.has(n)) {
+          found=visited.get(n);
+          break;
+        }
+        path.push(n);
+        if(matches(n)) { found=true; break; }
+      }
+      for(const n of path) visited.set(n,found);
+      return found;
+    };
+  }
+  const adMarker=node=>node.matches(ad) || flag(node,adRole);
+  function pathChecks() {
+    return {noise:memoPath(noise),ads:memoPath(adMarker),otherStock:memoPath(node=>node.matches(otherStock))};
+  }
+  function isAd(card,paths) {
+    if (paths.ads(card) || card.querySelector(ad)) return true;
     return [...card.querySelectorAll('[class*="sponsored" i],[data-role*="ad-" i],[data-testid*="ad-" i]')].some(n=>flag(n,adRole));
   }
   const origin = value => { try { return new URL(value).origin; } catch { return ''; } };
@@ -62,15 +85,15 @@
     return key;
   }
   const temuCardId=card=>card.getAttribute('data-tooltip')?.match(/^goodContainer-([0-9]+)$/)?.[1];
-  const excludedTemuCard=card=>card.closest(otherStock) || noiseOnPath(card,null) || isAd(card) ||
+  const excludedTemuCard=(card,paths)=>paths.otherStock(card) || paths.noise(card) || isAd(card,paths) ||
     [...card.querySelectorAll('.goods-image-container-external[data-tooltip^="goodsImage-"] ._2QlTgZaA')].some(n=>n.closest(temuMallCard)===card);
   function temuLinks(card,base) {
     return [...card.querySelectorAll('a[href]')].filter(node=>node.closest(temuMallCard)===card && !noiseOnPath(node,card))
       .map(node=>({node,url:C.url(node.getAttribute('href'),base)}))
       .map(x=>({...x,id:L.product(x.url,'temu')})).filter(x=>x.id);
   }
-  function validTemuCard(doc,card) {
-    return !excludedTemuCard(card) && card.getBoundingClientRect().height>0 &&
+  function validTemuCard(doc,card,paths) {
+    return !excludedTemuCard(card,paths) && card.getBoundingClientRect().height>0 &&
       doc.defaultView.getComputedStyle(card).visibility==='visible' &&
       temuLinks(card,doc.baseURI).some(x=>x.id===temuCardId(card) && origin(x.url)===origin(doc.URL));
   }
@@ -95,13 +118,13 @@
   }
   const cached = (cache, card, type, link, inspect) =>
     cache ? cache.read(card, type, link, inspect) : inspect();
-  function* temuStockSteps(doc,grid,cache) {
+  function* temuStockSteps(doc,grid,cache,paths=pathChecks()) {
     const seller=L.temuMallId(doc.URL), site=origin(doc.URL), cards=new Map();
     let conflict=false;
     for(const card of grid.querySelectorAll(temuMallCard)) {
       yield;
       const record=cached(cache,card,'stock',doc.URL,()=>{
-        if(excludedTemuCard(card)) return null;
+        if(excludedTemuCard(card,paths)) return null;
         const id=temuCardId(card), links=temuLinks(card,doc.baseURI);
         const relevant=links.filter(x=>id && x.id===id && origin(x.url)===site);
         const evidence=relevant.map(x=>L.temuSellerEvidence(x.url,seller));
@@ -114,7 +137,6 @@
     }
     return {cards,conflict};
   }
-  const temuStock=(doc,grid)=>complete(temuStockSteps(doc,grid,cache));
   function note(counts,key,reason) {
     if(key && counts.issues) counts.issues.set(key,reason);
   }
@@ -130,8 +152,10 @@
       for (const image of candidatesOf(media,a.image)) {
         if (!sameCard(image,card,a) || noiseOnPath(image,card)) continue;
         if (L.assetNoise.test(image.getAttribute('alt') || '') && /^(?:[\w -]+ )?(?:logo|avatar|icon|placeholder|banner|swatch)$/i.test(image.getAttribute('alt').trim())) continue;
-        const rect=image.getBoundingClientRect(), style=image.ownerDocument.defaultView.getComputedStyle(image);
-        if (rect.width < 40 || rect.height < 40 || style.visibility !== 'visible' || style.opacity === '0') continue;
+        const rect=image.getBoundingClientRect();
+        if (rect.width<40 || rect.height<40) continue;
+        const style=image.ownerDocument.defaultView.getComputedStyle(image);
+        if (style.visibility !== 'visible' || style.opacity === '0') continue;
         if (image.complete && (image.naturalWidth < 2 || image.naturalHeight < 2)) continue;
         const preview=L.asset(image.currentSrc || image.getAttribute('src'),kind,base);
         if (preview) images.add(image);
@@ -191,8 +215,8 @@
       // the title link names the product; the pixels themselves are visible.
       if (img.matches('[hidden],[inert]') || flag(img,L.assetNoise) ||
           img.parentElement.matches('picture') && noiseOnPath(img.parentElement,hosts[0])) continue;
-      const r=img.getBoundingClientRect(), s=doc.defaultView.getComputedStyle(img);
-      if (r.width<40 || r.height<40 || s.visibility!=='visible') continue;
+      const rect=img.getBoundingClientRect();
+      if(rect.width<40 || rect.height<40 || doc.defaultView.getComputedStyle(img).visibility!=='visible') continue;
       const src=img.currentSrc || img.getAttribute('src');
       if (!src) continue;
       noSource = false;
@@ -219,11 +243,12 @@
     if (!a) return [];
     if (loc.kind==='temu' && /\/mall\.html$/i.test(new URL(link).pathname) && (scope!==doc || doc.querySelector(temuMallGrid) || doc.querySelector(temuMallCard))) return yield* scanTemuMallSteps(doc,link,counts,scope,stock,cache);
     const rows = new Map();
+    const paths=pathChecks();
     const cards=scope.querySelectorAll(a.card);
     counts.cards=cards.length;
     for (const card of cards) {
       yield;
-      const {id,row,issue}=cached(cache,card,'list',link,()=>readListCard(doc,link,loc,a,card));
+      const {id,row,issue}=cached(cache,card,'list',link,()=>readListCard(doc,link,loc,a,card,paths));
       if(id===undefined) continue;
       const key=observe(counts,loc.kind,id,card);
       if(!row) { if(issue) note(counts,key,issue); continue; }
@@ -236,15 +261,15 @@
     }
     return [...rows.values()];
   }
-  function readListCard(doc,link,loc,a,card) {
+  function readListCard(doc,link,loc,a,card,paths) {
     const ids = [...new Set(a.ids.map(k=>card.getAttribute(k)?.trim().toUpperCase()).filter(Boolean))];
-    if (noiseOnPath(card,null) || isAd(card)) return {};
+    if (paths.noise(card) || isAd(card,paths)) return {};
     if (ids.length !== 1) return {id:''};
     const id=ids[0], image=mainImage(card,a,loc.kind,link);
     if (!image) {return {id,issue:'waitingImage'};}
     const anchor=image.closest('a[href]');
     if (!anchor || origin(anchor.href)!==origin(link) || L.product(anchor.href,loc.kind)!==id) {return {id,issue:'association'};}
-    if (anchor.closest(ad) || noiseOnPath(anchor,null)) {return {id,issue:'association'};}
+    if (anchor.closest(ad) || paths.noise(anchor)) {return {id,issue:'association'};}
     // Multiple IDs in one card make its title/image association unsafe.
     if (candidatesOf(card,'a[href]').some(n=>{
       const k = L.product(n.href,loc.kind); return sameCard(n,card,a) && k && (k!==id || origin(n.href)!==origin(link));
@@ -269,7 +294,8 @@
   function* shopAreaSteps(doc,kind,status={},cache) {
     const gridSelector={temu:temuMallGrid,amazon:'#search .s-main-slot',fixture:'[data-hui-shop-grid]'}[kind];
     if (!gridSelector) return null;
-    const eligible=n=>!noiseOnPath(n,null) && !n.closest(ad+','+otherStock) && n.getBoundingClientRect().height>0 && doc.defaultView.getComputedStyle(n).visibility==='visible';
+    const paths=pathChecks();
+    const eligible=n=>!paths.noise(n) && !n.closest(ad+','+otherStock) && n.getBoundingClientRect().height>0 && doc.defaultView.getComputedStyle(n).visibility==='visible';
     const exact=[...doc.querySelectorAll(gridSelector)].filter(eligible);
     let grids=exact, method='known';
     if(kind==='temu' && !exact.length) {
@@ -282,7 +308,7 @@
       for(const grid of named) {
         for(const card of grid.querySelectorAll(temuMallCard)) {
           yield;
-          if(card.closest(temuStoreGrid)===grid && validTemuCard(doc,card)) {grids.push(grid); break;}
+          if(card.closest(temuStoreGrid)===grid && validTemuCard(doc,card,paths)) {grids.push(grid); break;}
         }
       }
       if(!named.length) {
@@ -290,7 +316,7 @@
         for(const card of doc.querySelectorAll(temuMallCard)) {
           yield;
           const grid=card.parentElement;
-          if(!grid?.closest(temuStore) || grid.closest(temuMallCard) || !validTemuCard(doc,card)) continue;
+          if(!grid?.closest(temuStore) || grid.closest(temuMallCard) || !validTemuCard(doc,card,paths)) continue;
           const ids=groups.get(grid)||new Set();
           ids.add(card.getAttribute('data-tooltip')); groups.set(grid,ids);
         }
@@ -309,7 +335,7 @@
         for(const card of doc.querySelectorAll(temuMain+' '+temuMallCard)) {
           yield;
           const parent=card.parentElement;
-          if(!parent || parent.closest(temuMallCard) || excludedTemuCard(card)) continue;
+          if(!parent || parent.closest(temuMallCard) || excludedTemuCard(card,paths)) continue;
           parents.set(parent,(parents.get(parent)||0)+1);
         }
         natural=[...parents].filter(([parent,count])=>count>=2 && eligible(parent)).map(([parent])=>parent);
@@ -318,7 +344,7 @@
         const grid=natural[0], store=grid.closest(temuMain);
         const competing=[...store.querySelectorAll(temuAllCards)].some(n=>!grid.contains(n)&&eligible(n));
         if(!competing) {
-          const stock=yield* temuStockSteps(doc,grid,cache);
+          const stock=yield* temuStockSteps(doc,grid,cache,paths);
           if(stock.conflict) {status.areaHint='conflict'; return null;}
           const cards=[...stock.cards.values()];
           if(cards.every(x=>x.valid&&x.match) && new Set(cards.map(x=>x.id)).size>=2) {
@@ -332,7 +358,7 @@
     if (grids.length!==1) return null;
     const area=shopBoundary(grids[0],kind,method);
     if(kind==='temu') {
-      area.stock=yield* temuStockSteps(doc,area.grid,cache);
+      area.stock=yield* temuStockSteps(doc,area.grid,cache,paths);
       if(area.stock.conflict) {status.areaHint='conflict'; return null;}
     }
     return area;
@@ -423,20 +449,27 @@
   // Image/identity/structure changes matter. Animation styles, price text and
   // unrelated DOM do not restart an in-flight scan; periodic audit covers CSS.
   function watchProducts(doc, invalidate=()=>{}, pagingEnabled=false) {
-    let revision=0, assets=0, scope=null;
+    let revision=0, assets=0, scope=null, base=doc.baseURI;
     const cache=inventoryCache();
     const visual=pagingEnabled?mediaNodes+','+paging:mediaNodes;
+    const textNodes=[adapters.temu.title,adapters.amazon.title,adapters.fixture.title,
+      '[data-tooltip^="goodName-"]',pagingEnabled?paging:''].filter(Boolean).join(',');
     const structure=regions+','+productNodes;
     const boundaryMarkers=structure+','+otherStock+','+ad;
+    const pathAttrs=new Set([...roles,'hidden','inert','aria-hidden','data-sponsored','data-ad','data-component-type']);
+    const identityAttrs=new Set(['class','id','data-image-role','alt']);
     const bump=()=>{revision++; invalidate();};
     function relevant(r, scoped) {
-      const n=r.target, card=n.closest?.(productNodes);
+      const n=r.target.nodeType===3?r.target.parentElement:r.target;
+      if(!n) return false;
+      const card=n.closest?.(productNodes);
       if(r.type==='attributes') {
         if(n.matches(regions+','+productNodes)) return true;
         if(card) return !['title','aria-label','aria-busy','aria-current'].includes(r.attributeName) || n.matches(visual);
         return scoped && pagingEnabled && !!n.closest?.(paging);
       }
       // Replacing a text node inside a title/control matters; a price ticker does not.
+      if(r.type==='characterData') return Boolean((card || scoped) && n.closest?.(textNodes));
       if((card || scoped) && n.closest?.(visual)) return true;
       for(const node of r.addedNodes) if(matching(node,structure) || (card||scoped) && matching(node,visual)) return true;
       for(const node of r.removedNodes) if(matching(node,structure) || (card||scoped) && matching(node,visual)) return true;
@@ -445,7 +478,8 @@
     function process(records, scoped) {
       let changed=false, imagesChanged=false;
       for(const record of records) {
-        const node=record.target;
+        const node=record.target.nodeType===3?record.target.parentElement:record.target;
+        if(!node) continue;
         if(!scoped && scope?.contains(node)) continue;
         const card=node.closest?.(productNodes);
         if(card && record.type==='attributes' && assetAttrs.has(record.attributeName) &&
@@ -455,9 +489,10 @@
           continue;
         }
         const ancestor=scope && node.contains(scope) && record.type==='attributes';
-        const identity=record.type==='attributes' && ['class','id','data-image-role','alt'].includes(record.attributeName);
-        const wrapper=identity && !card && node.querySelector?.(productNodes);
-        if(!ancestor && !(identity ? card || wrapper || node.matches?.(boundaryMarkers) : relevant(record,scoped))) continue;
+        const identity=record.type==='attributes' && identityAttrs.has(record.attributeName);
+        const wrapper=record.type==='attributes' && !card && pathAttrs.has(record.attributeName) &&
+          node.querySelector?.(productNodes);
+        if(!ancestor && !wrapper && !(identity ? card || node.matches?.(boundaryMarkers) : relevant(record,scoped))) continue;
         changed=true;
         if(card && card!==scope) {
           // Nested cards can affect the enclosing card's ownership checks.
@@ -475,7 +510,7 @@
     }
     const local=new MutationObserver(records=>process(records,true));
     const discovery=new MutationObserver(records=>process(records,false));
-    const settings={childList:true,subtree:true,attributes:true,attributeFilter:attrs};
+    const settings={childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:attrs};
     discovery.observe(doc,settings);
     const asset=e=>{
       const card=e.target.matches?.('img') && e.target.closest(productNodes);
@@ -487,6 +522,7 @@
     doc.addEventListener('error',asset,true);
     doc.defaultView.addEventListener('resize',resize);
     function read() {
+      if(doc.baseURI!==base) {base=doc.baseURI; cache.reset(); bump();}
       process(local.takeRecords(),true);
       process(discovery.takeRecords(),false);
       return revision;
@@ -497,7 +533,7 @@
       // Once a storefront is proven, observe its relevant attributes only.
       // Outside it, retain a structural sentinel for replacement/competition.
       discovery.disconnect();
-      discovery.observe(doc,scope?{childList:true,subtree:true,attributes:true,attributeFilter:['class','id','data-testid','data-role','data-asin','data-goods-id','data-product-id','data-tooltip','hidden','inert','aria-hidden']}:settings);
+      discovery.observe(doc,scope?{childList:true,subtree:true,attributes:true,attributeFilter:[...new Set([...pathAttrs,'data-asin','data-goods-id','data-product-id','data-tooltip','href'])]}:settings);
       if(scope) local.observe(scope,settings);
     },stop() {
       local.disconnect(); discovery.disconnect(); scope=null;
