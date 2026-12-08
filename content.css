@@ -1,0 +1,3 @@
+.click-image-extension-on img { cursor: crosshair !important; }
+#click-image-extension-notice { position: fixed; z-index: 2147483647; top: 16px; right: 16px; max-width: 360px; padding: 10px 14px; border-radius: 8px; background: #1f2937; color: #fff; font: 14px/1.4 Arial, sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,.25); }
+#click-image-extension-notice[data-error="1"] { background: #b91c1c; }

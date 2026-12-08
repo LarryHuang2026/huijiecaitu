@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.log
+*.pma
+*.har
+/tests/*profile*/
+/tests/*downloads*/
+/playwright-report/
+/test-results/

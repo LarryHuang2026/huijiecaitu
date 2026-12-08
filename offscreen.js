@@ -1,0 +1,100 @@
+'use strict';
+const MAX_BYTES = 50 * 1024 * 1024;
+const MAX_PIXELS = 40 * 1000 * 1000;
+const MAX_EDGE = 16384;
+const blobs = new Map();
+let decoder, decodeQueue=Promise.resolve();
+const decodeError=()=>Error('图片解码等待超时，可重试');
+function decode(raw,deadline) {
+  const remaining=deadline-Date.now();
+  if(remaining<=0) throw decodeError();
+  const worker=decoder ||= new Worker('bitmap-worker.js');
+  return new Promise((resolve,reject)=>{
+    const cleanup=()=>{clearTimeout(timer); worker.onmessage=worker.onerror=worker.onmessageerror=null;};
+    const fail=error=>{cleanup(); worker.terminate(); decoder=null; reject(error);};
+    const timer=setTimeout(()=>fail(decodeError()),Math.min(6000,remaining));
+    worker.onmessage=({data})=>{cleanup(); if(data?.dimensions) resolve(data.dimensions); else reject(Error('图片损坏，无法解码'));};
+    worker.onerror=worker.onmessageerror=()=>fail(Error('图片解码进程异常，可重试'));
+    try {worker.postMessage(raw);} catch(e) {fail(e);}
+  });
+}
+function verifyPixels(raw,deadline) {
+  const task=decodeQueue.then(()=>decode(raw,deadline));
+  decodeQueue=task.catch(()=>{});
+  return task;
+}
+function release(url) {
+  if (!blobs.has(url)) return;
+  clearTimeout(blobs.get(url)); blobs.delete(url); URL.revokeObjectURL(url);
+}
+function hold(blob) {
+  const url = URL.createObjectURL(blob);
+  blobs.set(url, setTimeout(() => release(url), 15 * 60 * 1000));
+  return url;
+}
+async function readImage(url, fetchDeadline, decodeDeadline) {
+  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(Math.max(1, Math.min(12000, fetchDeadline - Date.now()))), referrerPolicy: 'no-referrer' });
+  const error = !response.ok ? 'HTTP ' + response.status
+    : /^(?:text\/|application\/(?:json|xml|xhtml))/i.test(response.headers.get('content-type') || '') ? '服务器返回网页或文本，不是图片'
+    : Number(response.headers.get('content-length')) > MAX_BYTES ? '文件超过 50 MB' : '';
+  if (error) { response.body?.cancel().catch(() => {}); throw Error(error); }
+  if (!response.body) throw Error('图片响应为空');
+  const reader = response.body.getReader();
+  const parts = []; let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_BYTES) throw Error('文件超过 50 MB');
+      parts.push(value);
+    }
+  } finally { reader.cancel().catch(() => {}); }
+  const raw = new Blob(parts);
+  const ext = HuiCore.imageExt(new Uint8Array(await raw.slice(0,24).arrayBuffer()));
+  if (!ext) throw Error('实际内容不是 JPG 或 PNG');
+  const header = new Uint8Array(await raw.slice(0,ext==='jpg'?1048576:24).arrayBuffer());
+  const dims=HuiCore.imageDimensions(header,ext);
+  if(!dims || !dims[0] || !dims[1]) throw Error('无法核实 JPG / PNG 的像素尺寸');
+  if(dims.some(x=>x>MAX_EDGE) || dims[0]*dims[1]>MAX_PIXELS) throw Error('图片超出解码安全上限（单边 16384 像素或总计 4000 万像素）');
+  const [width,height]=await verifyPixels(raw,decodeDeadline);
+  return { blob: new Blob([raw], { type: ext === 'jpg' ? 'image/jpeg' : 'image/png' }), width, height, ext };
+}
+async function bestImage(entry) {
+  const deadline = Date.now() + 24000;
+  const errors = [];
+  if (entry.pexelsOriginal) {
+    try {
+      const result = await readImage(entry.pexelsOriginal, deadline, deadline);
+      if (result.width * result.height < entry.previewArea) throw Error('原图候选小于网页预览');
+      return { width: result.width, height: result.height, ext: result.ext, url: hold(result.blob), quality: 'Pexels 原图路径' };
+    } catch (e) { errors.push('原图：' + e.message); }
+  }
+  let best;
+  const alternatives = entry.candidates.filter(x => x !== entry.pexelsOriginal);
+  // Only retain the current best payload and one candidate per image job.
+  // Reserve time for later candidates instead of letting a single slow URL use the entire budget.
+  for (let i=0; i<alternatives.length && Date.now()<deadline; i++) {
+    const url=alternatives[i], now=Date.now();
+    const slice=Math.max(2500,Math.ceil((deadline-now)/(alternatives.length-i)));
+    try {
+      const item=await readImage(url,Math.min(deadline,now+slice),deadline);
+      if (!best || item.width * item.height > best.width * best.height) best=item;
+    } catch (e) { errors.push(new URL(url).hostname + '：' + e.message); }
+  }
+  if (best && (!entry.pexelsOriginal || best.width * best.height > entry.previewArea && entry.previewArea > 0)) {
+    return { width: best.width, height: best.height, ext: best.ext, url: hold(best.blob), quality: entry.pexelsOriginal ? '较大网页候选（非原图）' : '已验证网页候选' };
+  }
+  throw Error((entry.pexelsOriginal ? '未验证到原图或大于预览的候选；' : '') + (errors.slice(0,4).join('；') || '无可验证 JPG / PNG'));
+}
+chrome.runtime.onMessage.addListener((msg, sender, send) => {
+  if (msg?.target !== 'offscreen' || sender.id !== chrome.runtime.id || sender.tab || sender.url !== chrome.runtime.getURL('service-worker.js')) return;
+  (async () => {
+    if (msg.op === 'RELEASE') { release(msg.url); return {}; }
+    if (msg.op === 'IMAGE') return bestImage(msg.entry);
+    if (msg.op === 'WORKBOOK') return { url: hold(new Blob([HuiWorkbook.build(msg.rows, fflate.zipSync)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })) };
+    if (msg.op === 'DETAILS') return { url:hold(new Blob([JSON.stringify(msg.payload,null,2)],{type:'application/json'})) };
+    throw Error('不支持的操作');
+  })().then(value => send({ ok: true, ...value }), e => send({ ok: false, error: e.message }));
+  return true;
+});

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>批量管理 · 绘界采图</title><link rel="stylesheet" href="popup.css"></head>
+<body class="manager">
+<header class="workspace-header">
+  <div class="header-inner">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">绘</span><div><h1>绘界采图</h1><p>批量管理</p></div></div>
+    <nav aria-label="工作区"><a href="#collection">收藏夹</a><a href="#queue">下载进度</a><a href="#diagnostics">诊断</a></nav>
+  </div>
+</header>
+<main class="workspace">
+  <div class="hero">
+    <div><p class="eyebrow">图片工作台</p><h2>整店直下，或挑图后下载</h2><p>图片与 Excel 按编号对应；收藏夹用于下载前选图和核对标题。</p></div>
+    <div class="hero-control">
+      <label class="capture-control" for="enabled"><span class="capture-copy"><strong>点图收藏</strong><span id="enabled-state" class="switch-state" role="status">读取中…</span></span><span class="switch"><input type="checkbox" id="enabled" role="switch" aria-label="点图收藏" aria-describedby="capture-hint" disabled><span class="switch-track" aria-hidden="true"></span></span></label>
+      <p class="capture-hint" id="capture-hint">关掉收藏不会暂停已开始的下载。</p>
+    </div>
+  </div>
+  <ol class="workflow" aria-label="操作流程"><li><span>01</span><div><strong>网页点图</strong><small>只收藏，不下载</small></div></li><li><span>02</span><div><strong>编号与核对</strong><small>先确定文件名和标题</small></div></li><li><span>03</span><div><strong>批量下载</strong><small>按批次核对交付状态</small></div></li></ol>
+
+  <section class="panel" id="list-setup" aria-labelledby="list-setup-title">
+    <header class="panel-heading"><h2 id="list-setup-title">商品主图 · 整店与连续翻页</h2><p id="list-source" role="status">请先打开 Temu 或 Amazon 的商品列表，从「预览本页 / 设置连续任务」打开这里。</p></header>
+    <section class="batch" id="list-job" aria-labelledby="list-job-title" tabindex="-1" hidden>
+      <div class="batch-heading"><strong id="list-job-title">本来源标签的任务进度</strong><span id="list-job-status" class="badge"></span></div>
+      <div role="status"><p id="list-job-count" class="progress-label"></p><p id="list-job-scores" class="scores"></p><p id="list-job-note"></p></div>
+      <p id="list-job-folder" class="muted"></p>
+      <div class="bar"><a id="list-job-details" href="#queue">查看批次详情</a></div>
+    </section>
+    <div id="list-controls" hidden>
+      <div class="bar"><button id="scan-list" type="button">重新预览当前页</button><label><input type="checkbox" id="list-all"> 全选预览</label><span id="list-count" aria-live="polite"></span></div>
+      <p id="list-empty" class="empty" hidden></p>
+      <div id="list-preview" class="list-preview" role="group" aria-label="本页商品预览"></div>
+      <p class="muted">只收能确认的商品主图和同一商品的标题。跳过广告、Logo、横幅和无法确认归属的图片。店铺模式请先打开目标店铺的商品列表，不按店名搜索。</p>
+      <div class="setup">
+        <div class="setup-card"><h3>先收图，之后手动改名</h3><p>本页只加入所选图片；连续收藏跟随你手动翻页。两者都不下载。</p><div class="bar"><button id="list-collect" type="button">收藏本页所选</button><button id="list-follow" type="button">开始连续收藏</button></div></div>
+        <form id="list-form" class="setup-card download-card">
+          <h3>商品主图自动编号下载</h3><p>只处理当前列表和你手动翻到的后续页中可确认的商品主图。</p>
+          <div class="bar field-row"><label>前缀 <input id="list-prefix" maxlength="95"></label><label>起始数 <input id="list-start" type="number" min="0" required></label><label>位数 <input id="list-digits" type="number" min="1" max="12" required></label></div>
+          <div class="bar field-row"><label>下载模式 <select id="list-mode"><option value="image_title">图片 + 标题（Excel）</option><option value="image_only">只下载图片</option></select></label></div>
+          <p class="muted">不限像素尺寸和方向。只保存可解码的 JPG / PNG，不裁切、不缩放。</p>
+          <div class="bar"><button type="submit" value="trial">试下 3 张</button><button type="submit" value="download" class="primary" aria-describedby="list-count list-empty list-job-note">开始连续下载</button></div>
+          <h3>一键下载整店</h3><p id="shop-hint" class="muted">自动从本店全部商品首页开始。整店忽略本页勾选，固定下载图片 + 标题。</p>
+          <button type="submit" value="shop" id="shop-download" class="primary" aria-describedby="shop-hint">一键下载本店 · 图片 + 标题</button>
+          <label class="muted"><input type="checkbox" id="shop-new">新建批次（独立目录和编号）</label>
+          <p class="muted">不勾选时，同一标签页、同一店铺优先沿用上一个已结算批次的编号和 Excel。</p>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="collection" aria-labelledby="collection-title">
+    <header class="panel-heading"><div><h2 id="collection-title">收藏夹 <span class="count" id="count"></span></h2><p>这些是已收藏的图片，不代表已经下载。请确认你有权使用素材。</p></div></header>
+    <div id="collection-empty" class="empty">正在读取收藏夹…</div>
+    <div id="collection-tools" hidden>
+      <div class="setup">
+        <form id="number-form" class="setup-card">
+          <h3>批量编号</h3><p>默认保留手动编号。也可以在下方逐条编辑。</p>
+          <div class="bar field-row"><label>前缀 <input id="prefix" maxlength="95"></label><label>起始数 <input id="start" type="number" min="0" step="1" required></label><label>位数 <input id="digits" type="number" min="1" max="12" step="1" required></label></div>
+          <div class="bar"><button type="submit">应用编号</button><label><input id="replace" type="checkbox"> 覆盖已有编号</label></div>
+        </form>
+        <div class="setup-card download-card">
+          <h3>创建下载批次</h3><p>确认后锁定本批范围、编号和标题。Excel：A 列编号，B 列标题。</p>
+          <label class="field">下载模式 <select id="mode"><option value="image_only">只下载图片</option><option value="image_title" selected>图片 + 标题（Excel）</option></select></label>
+          <div class="bar"><button id="download" class="primary" type="button" disabled>下载全部收藏</button><span id="download-scope" class="muted"></span></div>
+        </div>
+      </div>
+      <div class="table-toolbar"><h3>核对图片与标题</h3><div class="bar"><label><input type="checkbox" id="missing"> 只看缺标题</label><label><input type="checkbox" id="select-all"> 选中全部当前筛选</label><button id="clear-selection" type="button">清除选择</button><button id="remove" type="button" disabled>移除所选</button><span id="selected" class="muted" aria-live="polite"></span></div></div>
+      <div class="scroll" tabindex="0" role="region" aria-label="收藏列表"><table><thead><tr><th scope="col">选择</th><th scope="col">缩略图</th><th scope="col">图片编号</th><th scope="col">标题</th><th scope="col">来源</th><th scope="col">编号检查</th><th scope="col">操作</th></tr></thead><tbody id="items"></tbody></table></div>
+      <div class="bar pager"><button id="prev" type="button">上一页</button><span id="page"></span><button id="next" type="button">下一页</button></div>
+    </div>
+  </section>
+  <section class="panel" id="queue" aria-labelledby="queue-title">
+    <header class="panel-heading"><div><h2 id="queue-title">下载进度</h2><p>进度按成功保存的图片数计算；选了「图片 + 标题」，还要等完整 Excel 保存成功。</p></div></header>
+    <div id="batches"><p class="empty">正在读取下载批次…</p></div>
+    <details class="completion-help"><summary>什么时候算下载完成？</summary><p>挑好图片后由你确认下载范围。插件按浏览器的结果逐张核对是否下载完成、文件是否存在、保存路径和编号是否正确。暂停或有失败不算全部完成；部分 Excel 也不等于完整 Excel。</p></details>
+  </section>
+  <section class="panel" id="diagnostics" aria-labelledby="diagnostics-title"><details id="diagnostics-details"><summary id="diagnostics-title">诊断日志</summary><pre id="logs">正在读取…</pre></details></section>
+</main>
+<div id="message" hidden><span id="message-text" role="status"></span> <button type="button" id="message-close" aria-label="关闭提示">×</button></div>
+<dialog id="shop-probe" aria-labelledby="shop-probe-title">
+  <h2 id="shop-probe-title">商品区诊断</h2>
+  <p>只读取当前页面的结构计数和按钮状态，不点按钮、不下载。报告不含链接、商品标题、账号或 Cookie。</p>
+  <textarea id="shop-probe-output" rows="9" cols="48" readonly aria-label="商品区诊断报告"></textarea>
+  <form method="dialog" class="bar"><button id="shop-probe-copy" type="button">复制诊断</button><button>关闭</button></form>
+  <p id="shop-probe-status" role="status"></p>
+</dialog>
+<script src="core.js"></script><script src="list-core.js"></script><script src="shop-core.js"></script><script src="capture-ui.js"></script><script src="manager.js"></script>
+</body>
+</html>
+
