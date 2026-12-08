@@ -20,8 +20,12 @@ const {createApi}=require('../server/src/api');
   const keys=crypto.generateKeyPairSync('ed25519');
   const api=createApi({db,auth,admin,payments,adminToken,privateKey:keys.privateKey.export({type:'pkcs8',format:'pem'})});
   const jpeg=fs.readFileSync(path.join(__dirname,'test.jpg'));
+  let failImages=false;
   const site=http.createServer((req,res)=>{
-    if(req.url==='/art.jpg') {res.writeHead(200,{'content-type':'image/jpeg'});return res.end(jpeg);}
+    if(req.url==='/art.jpg') {
+      if(failImages) {res.writeHead(503);return res.end();}
+      res.writeHead(200,{'content-type':'image/jpeg'});return res.end(jpeg);
+    }
     res.writeHead(200,{'content-type':'text/html'});
     res.end('<style>img{width:100px;height:80px}</style><section><div data-hui-shop-grid><article data-product-id="1"><a data-role="product-image" href="/hui-product?id=1"><img src="/art.jpg"></a><h2 data-product-title>测试商品</h2></article></div><p data-testid="end-of-list">End</p></section>');
   });
@@ -41,6 +45,25 @@ const {createApi}=require('../server/src/api');
     const preview=await h.rpc('LIST_PREVIEW',{tabId});
     assert.equal(preview.rows.length,1,'免费预览可用');
     await assert.rejects(h.rpc('LIST_SHOP_START',{tabId}),/登录|会员/);
+    const collected=await h.rpc('LIST_COLLECT',{tabId,link:preview.link,keys:preview.rows.map(row=>row.key)});
+    assert.equal(collected.count,1,'未登录时仍可收藏');
+    await h.rpc('NUMBER',{options:{prefix:'free-',start:1,digits:4}});
+    const item=(await h.rpc('GET')).state.items[0];
+    assert.equal(item.number,'free-0001','未登录时仍可手动编号');
+    failImages=true;
+    const freeBatch=await h.rpc('START',{ids:[item.id],mode:'image_only'});
+    await t.wait(async()=>{
+      const batch=(await h.rpc('GET')).state.batches.find(row=>row.id===freeBatch.id);
+      return batch?.entries[0]?.status==='failed';
+    },'未登录时普通下载失败可记录');
+    failImages=false;
+    await h.rpc('RETRY',{id:freeBatch.id});
+    const downloaded=await t.wait(async()=>{
+      const batch=(await h.rpc('GET')).state.batches.find(row=>row.id===freeBatch.id);
+      if(batch?.entries.some(entry=>entry.status==='failed')) throw Error(batch.entries[0].error);
+      return batch?.entries[0]?.status==='done' && batch;
+    },'未登录时普通收藏下载成功');
+    assert.equal(downloaded.entries[0].number,'free-0001');
     await h.rpc('MEMBER_SEND',{email:'a@example.com'});
     await h.rpc('MEMBER_LOGIN',{email:'a@example.com',code:mailer.inbox.at(-1).code});
     const created=await h.rpc('MEMBER_ORDER',{channel:'wechat'});
@@ -55,6 +78,7 @@ const {createApi}=require('../server/src/api');
     const license=db.prepare("SELECT license_id FROM licenses WHERE source='payment'").get();
     admin.revoke('license',license.license_id);
     await assert.rejects(h.rpc('LIST_SHOP_START',{tabId}),/会员/);
+    await assert.rejects(h.rpc('LIST_SHOP_RESUME',{id:batch.id,tabId}),/会员/);
     assert.equal((await h.rpc('LIST_PREVIEW',{tabId})).rows.length,1,'吊销后免费预览仍可用');
     const current=(await h.rpc('MEMBER_STATUS')).deviceId;
     await h.rpc('MEMBER_UNBIND',{deviceId:current});
@@ -78,7 +102,7 @@ const {createApi}=require('../server/src/api');
     await popup.locator('#member-account').waitFor({state:'visible'});
     assert.equal(await popup.locator('#member-order').isHidden(),true,'新账号不显示旧账号订单');
     await popup.close();
-    console.log('通过：免费预览、登录、付款、整店授权、吊销、兑换码及账号切换时清除订单');
+    console.log('通过：未登录收藏、编号、普通下载及失败重试；登录、付款、整店授权、吊销、兑换码及账号切换时清除订单');
   } finally {
     await t.close();
     await Promise.all([new Promise(r=>api.close(r)),new Promise(r=>site.close(r))]);
