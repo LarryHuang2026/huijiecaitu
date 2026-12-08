@@ -24,6 +24,7 @@ function createAdmin({ db, secret }) {
     const note=validateText(input.note,500), tag=validateText(input.tag,100);
     if (!['email','user_id','device_id'].includes(type) || typeof identifier !== 'string' || !identifier || identifier.length > 254) throw Error('授权目标无效');
     const value=type==='email' ? normalizeEmail(identifier) : identifier.trim();
+    if(!value) throw Error('授权目标无效');
     return transaction(db, () => {
       const user=type==='email' ? db.prepare('SELECT user_id FROM users WHERE email=?').get(value)
         : type==='user_id' ? db.prepare('SELECT user_id FROM users WHERE user_id=?').get(value)
@@ -96,12 +97,20 @@ function createAdmin({ db, secret }) {
     if(!Object.hasOwn(conditions,kind) || typeof value!=='string' || !value || value.length>254) throw Error('吊销目标无效');
     return transaction(db,()=>{
       const result=db.prepare('UPDATE licenses SET revoked_at=? WHERE '+conditions[kind]+' AND revoked_at IS NULL').run(now,value);
+      let pendingCanceled=0,codesCanceled=0;
+      if(kind==='license') pendingCanceled+=db.prepare('UPDATE pending_grants SET claimed_at=? WHERE grant_id=? AND claimed_at IS NULL').run(now,value).changes;
+      if(kind==='user') {
+        const user=db.prepare('SELECT email FROM users WHERE user_id=?').get(value);
+        const targets=user ? [['email',user.email],...db.prepare('SELECT device_id FROM devices WHERE user_id=?').all(value).map(row=>['device_id',row.device_id])] : [];
+        const cancel=db.prepare('UPDATE pending_grants SET claimed_at=? WHERE type=? AND identifier_hash=? AND claimed_at IS NULL');
+        for(const [type,identifier] of targets) pendingCanceled+=cancel.run(now,type,keyed(secret,type+':'+identifier)).changes;
+      }
       if(kind==='tag') {
-        db.prepare('UPDATE pending_grants SET claimed_at=? WHERE tag=? AND claimed_at IS NULL').run(now,value);
-        db.prepare('UPDATE redeem_codes SET redeemed_at=? WHERE tag=? AND redeemed_at IS NULL').run(now,value);
+        pendingCanceled+=db.prepare('UPDATE pending_grants SET claimed_at=? WHERE tag=? AND claimed_at IS NULL').run(now,value).changes;
+        codesCanceled+=db.prepare('UPDATE redeem_codes SET redeemed_at=? WHERE tag=? AND redeemed_at IS NULL').run(now,value).changes;
       }
       audit('revoke_'+kind,value,note,now);
-      return {revoked:result.changes};
+      return {revoked:result.changes,pendingCanceled,codesCanceled};
     });
   }
   return { addGrant, claimPending, generateCodes, redeem, revoke };
