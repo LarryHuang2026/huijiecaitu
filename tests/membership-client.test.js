@@ -64,3 +64,22 @@ test('服务端暂时错误保留离线授权，明确吊销才删除授权',asy
   assert.equal((await client.command('MEMBER_STATUS')).status,'unlicensed');
   assert.equal(store.data.huiSignedLicense,undefined);
 });
+
+test('设备管理会话过期后允许重新登录，短暂断网不丢失会话',async()=>{
+  const device=crypto.randomUUID();
+  const store=memoryStorage({huiDeviceId:device,huiSession:{token:'session',userId:'u',deviceId:device,scope:'device_management'},huiMemberOrder:{orderId:'old'}});
+  let mode='offline';
+  const client=createClient({storage:store,config:{apiOrigin:'https://example.com',publicKeys:{}},request:async()=>{
+    if(mode==='offline') throw Error('network');
+    return new Response(JSON.stringify({error:'会话无效或已过期'}),{status:401});
+  }});
+  assert.equal((await client.command('MEMBER_STATUS')).status,'device_management');
+  assert.ok(store.data.huiSession);
+  mode='expired';
+  assert.equal((await client.command('MEMBER_STATUS')).status,'signed_out');
+  assert.equal(store.data.huiSession,undefined);
+  assert.equal(store.data.huiMemberOrder,undefined);
+  store.data.huiSession={token:'session',userId:'u',deviceId:device,scope:'device_management'};
+  await client.command('MEMBER_LOGOUT');
+  assert.equal(store.data.huiSession,undefined,'服务端已失效的会话可清除本地状态');
+});

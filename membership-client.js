@@ -68,7 +68,17 @@
     async function statusInternal() {
       const session=await getSession(), id=await device();
       if(!session) return {status:'signed_out',deviceId:id};
-      if(session.scope!=='full') return {status:'device_management',deviceId:id};
+      if(session.scope!=='full') {
+        try {await call('/api/me',{token:session.token});}
+        catch(error) {
+          if(error.status===401) {
+            await storage.remove([SESSION,LICENSE,CLOCK,ORDER]);
+            return {status:'signed_out',deviceId:id};
+          }
+          if(!error.network) throw error;
+        }
+        return {status:'device_management',deviceId:id,userId:session.userId};
+      }
       try {return {...await refreshInternal(),deviceId:id,userId:session.userId};}
       catch(error) {
         if(error.status===401) {
@@ -100,7 +110,8 @@
         return {};
       }
       if(type==='MEMBER_LOGOUT') {
-        await call('/api/auth/logout',{method:'POST',token:session.token,body:{}});
+        try {await call('/api/auth/logout',{method:'POST',token:session.token,body:{}});}
+        catch(error) {if(error.status!==401) throw error;}
         await storage.remove([SESSION,LICENSE,CLOCK,ORDER]);
         return {};
       }
