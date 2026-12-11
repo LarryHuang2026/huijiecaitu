@@ -11,7 +11,7 @@ globalThis.HuiManagerView = (() => {
   function summary(b) {
     if (cache.has(b)) return cache.get(b);
     const f = b.flow, sh = f?.shop, r = b.lastRetry;
-    const retry = r && {round:r.round,count:r.count,done:0,processing:0,remaining:0,failed:0};
+    const retry = r && {round:r.round,count:r.count,done:0,processing:0,remaining:0,failed:0,unverified:0};
     let latestFailure, missing = 0, unconfirmed = 0, retryable = false;
     let browserPending = Boolean(b.exportJob?.browserPending), highestNumber, anchorNumber;
     for (const e of b.entries) {
@@ -22,7 +22,7 @@ globalThis.HuiManagerView = (() => {
       if (sh && e.status === 'done') highestNumber = e.number;
       if (sh?.checkpoint && e.key === sh.checkpoint.key && anchorNumber === undefined) anchorNumber = e.number;
       if (retry && e.retryRound === retry.round) {
-        const key = e.status === 'done' || e.status === 'failed' ? e.status : C.active.has(e.status) ? 'processing' : 'remaining';
+        const key = ['done','failed','unverified'].includes(e.status) ? e.status : C.active.has(e.status) ? 'processing' : 'remaining';
         retry[key]++;
         if (e.status === 'failed' && e.error && (!latestFailure || e.updatedAt >= latestFailure.updatedAt)) latestFailure = e;
       }
@@ -30,7 +30,7 @@ globalThis.HuiManagerView = (() => {
     if (latestFailure) retry.failure = {number:latestFailure.number,error:latestFailure.error};
     let flow;
     if (f) {
-      flow = {kind:f.kind,state:f.state,tabId:f.tabId,trial:f.trial,reason:f.reason,lastRecognized:f.lastRecognized,
+      flow = {kind:f.kind,state:f.state,tabId:f.tabId,trial:f.trial,reason:f.reason,lastRecognized:f.lastRecognized,waiting:Boolean(f.waitingSince),
         seen:Object.keys(f.pages || {}).length,missing};
       if (sh) {
         const gaps = S.outstanding(sh);
@@ -46,9 +46,11 @@ globalThis.HuiManagerView = (() => {
             if (gapSample.length === 20) break;
           }
         }
-        flow.shop = {storeId:sh.storeId,page:sh.page,opening:Boolean(sh.opening),reachedEnd:sh.reachedEnd,
+        const gapPages=S.gapDetails(sh).filter(p=>p.page!==sh.page && p.pending.length>0);
+        const repairPages=f.state==='paused'?gapPages.filter(p=>S.gapPage(f,p.page)).map(p=>({page:p.page,count:p.pending.length})):[];
+        flow.shop = {storeId:sh.storeId,page:sh.page,opening:Boolean(sh.opening),repair:Boolean(sh.repair),reachedEnd:sh.reachedEnd,
           landmarkEnd:sh.landmarkEnd,finishedPages:sh.finishedPages?.length || 0,canOpenRecorded:Boolean(S.recordedPage(f)),
-          highestNumber,anchorNumber,diagnostic:S.scanSummary(sh.scan),gaps,gapSample};
+          highestNumber,anchorNumber,diagnostic:S.scanSummary(sh.scan),gaps,gapSample,repairPages,unlocatedPages:gapPages.length-repairPages.length};
       }
     }
     const value = {id:b.id,folder:b.folder,mode:b.mode,paused:b.paused,reviewRequired:b.reviewRequired,storageError:b.storageError,

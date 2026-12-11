@@ -9,7 +9,7 @@ const card=(id,src='/art.jpg')=>'<article data-product-id="'+id+'"><h2 data-prod
 const end='<p data-testid="end-of-list">End</p>';
 const grid='[data-hui-shop-grid]';
 const style='<!doctype html><meta charset="utf-8"><style>article{height:160px}img{width:100px;height:80px}#pane{height:320px;overflow:auto}</style>';
-let replayReady=false;
+let replayReady=false, gapReady=false, gapRedirect=false;
 const server=http.createServer((req,res)=>{
   if(req.url==='/art.jpg') {res.setHeader('content-type','image/jpeg');return res.end(jpg);}
   if(req.url==='/missing.jpg') {res.writeHead(404);return res.end();}
@@ -23,8 +23,10 @@ const server=http.createServer((req,res)=>{
   }
   if(req.url.includes('mall_id=79')) {
     const second=req.url.includes('page=2');
-    return res.end(style+'<section><div data-hui-shop-grid>'+(second?card(3):card(1)+card(2,'/missing.jpg'))+'</div>'+(second?end:'<a rel="next" href="/hui-list?mall_id=79&amp;page=2">Next</a>')+'</section>');
+    if(!second && gapRedirect) {res.writeHead(302,{location:'/hui-list?mall_id=80'});return res.end();}
+    return res.end(style+'<section><div data-hui-shop-grid>'+(second?card(3):card(1)+card(2,gapReady?'/art.jpg':'/missing.jpg'))+'</div>'+(second?end:'<a rel="next" href="/hui-list?mall_id=79&amp;page=2">Next</a>')+'</section>');
   }
+  if(req.url.includes('mall_id=80')) return res.end(style+'<section><div data-hui-shop-grid>'+card(999)+'</div>'+end+'</section>');
   if(req.url.includes('mall_id=76')) {
     return res.end(style+'<section id="pane"><div data-hui-shop-grid>'+card(350,'/missing.jpg')+
       '<div style="height:800px"></div>'+card(349)+'</div></section><script>'+
@@ -97,7 +99,54 @@ const server=http.createServer((req,res)=>{
     assert.equal(atGap.flow.shop.reachedEnd,undefined);
     assert.deepEqual(atGap.flow.shop.finishedPages,['first']);
     assert.equal(atGap.flow.shop.gaps.first.issues['fixture:2'],'waitingImage');
+    assert.equal(atGap.flow.shop.gaps.first.url,base+'/hui-list?mall_id=79');
     assert.match(atGap.flow.reason,/已识别末页标记.*1 个待核实/);
+    const gapTab=await idFor(gap);
+    const savedGap=await wait(gapId,'历史缺项不妨碍其余图片落盘',b=>b.entries.length===2 && b.entries.every(e=>e.status==='done'));
+    const checkOriginal=b=>{
+      for(const k of ['page','pageUrl','checkpoint','finishedPages','coverage']) assert.deepEqual(b.flow.shop[k],savedGap.flow.shop[k],k);
+      assert.equal(b.flow.tabId,gapTab);
+      assert.equal(b.folder,savedGap.folder);
+      assert.equal(b.flow.shop.repair,undefined);
+      assert.equal(b.lastExport,undefined);
+      assert.deepEqual(b.entries.slice(0,2).map(e=>e.downloadId),savedGap.entries.map(e=>e.downloadId));
+    };
+    gapRedirect=true;
+    const wrongTab=h.context.waitForEvent('page');
+    const rejected=h.rpc('LIST_SHOP_REPAIR',{id:gapId,page:'first'}).catch(e=>assert.match(e.message,/补扫标签未打开记录分页/));
+    const wrong=await wrongTab;
+    await wrong.waitForURL(base+'/hui-list?mall_id=80');
+    await rejected;
+    const afterRedirect=await wait(gapId,'跨店跳转后仍停在原分页断点',b=>b.flow.state==='paused');
+    checkOriginal(afterRedirect);
+    assert.equal(afterRedirect.entries.length,2);
+    assert.deepEqual(afterRedirect.flow.shop.gaps,savedGap.flow.shop.gaps);
+    await wrong.close();
+
+    gapRedirect=false;
+    gapReady=true;
+    await h.ui.goto(h.ext+'/manager.html?source='+gapTab+'#batch-'+gapId);
+    const gapBatch=h.ui.locator('#batch-'+gapId);
+    const targetTab=h.context.waitForEvent('page');
+    await gapBatch.getByRole('button',{name:'补扫 第一页（1 项）'}).click();
+    const target=await targetTab;
+    const repaired=await wait(gapId,'只补扫第一页并回到原批次的暂停状态',b=>b.flow.state==='paused' && b.entries.length===3);
+    checkOriginal(repaired);
+    assert.equal(repaired.flow.shop.gaps.first,undefined);
+    assert.equal(repaired.entries[2].number,'1hd-00003');
+    assert.equal(repaired.entries[2].key,'fixture:2');
+    assert.equal(new URL(target.url()).searchParams.get('page'),null,'未跟随历史页上的下一页');
+    await target.close();
+    await gapBatch.getByRole('button',{name:'从原列表继续'}).click();
+    const gapDone=await wait(gapId,'续跑原末页，保存补录项并核对 Excel',b=>b.lastExport?.count===3);
+    assert.equal(gapDone.flow.shop.reachedEnd,true);
+    const gapDir=path.join(t.downloads,'绘界采图',gapDone.folder);
+    const gapXml=Buffer.from(unzipSync(fs.readFileSync(path.join(gapDir,'图片标题.xlsx')))['xl/worksheets/sheet1.xml']).toString();
+    for(const [i,n] of [1,3,2].entries()) {
+      const number='1hd-0000'+(i+1), r=i+2;
+      assert.deepEqual(fs.readFileSync(path.join(gapDir,number+'.jpg')),jpg);
+      assert.match(gapXml,new RegExp('r="A'+r+'"[^>]*><is><t[^>]*>'+number+'<.*r="B'+r+'"[^>]*><is><t[^>]*>Art '+n+'<'));
+    }
     const paused=await wait(id,'回扫一次后仍未识别则保留原批次、暂停',b=>b.flow.state==='paused' && b.entries[0]?.status==='done');
     assert.equal(paused.flow.shop.scan.recovery,'rewind');
     assert.deepEqual(paused.flow.shop.coverage.pending,['fixture:350']);
@@ -130,6 +179,6 @@ const server=http.createServer((req,res)=>{
     assert.equal(await more.evaluate(()=>window.presses),2);
     assert.equal(retried.flow.shop.scan.recovery,'retry-more');
     assert.equal(retried.flow.shop.reachedEnd,true);
-    console.log('通过：回扫与 349→351 续号；查看更多重放旧记录、373→375 续号、原目录及 Excel 对账；跳过遮挡/禁用按钮；翻页保留缺项原因并阻止结算；无响应按钮仅重试一次。');
+    console.log('通过：回扫与续号；跳过遮挡/禁用按钮；加载更多仅重试一次；历史缺项定向补扫拒绝跨店跳转，保留原断点及下载回执，续跑后图片与 Excel 对账。');
   } finally {await t.close();server.closeAllConnections();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

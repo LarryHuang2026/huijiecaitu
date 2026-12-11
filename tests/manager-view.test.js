@@ -18,15 +18,22 @@ test('batch card projection preserves counts, retry and Excel without sending en
     lastExport:{count:1,path:'old-folder/图片标题.xlsx',downloadId:123},exportDirty:true});
   const s=summary(b);
   assert.deepEqual(s.progress,C.batchProgress(b));
-  assert.deepEqual(s.retry,{round:2,count:5,done:1,processing:1,remaining:1,failed:2,failure:{number:'03',error:'new'}});
+  assert.deepEqual(s.retry,{round:2,count:5,done:1,processing:1,remaining:1,failed:2,unverified:0,failure:{number:'03',error:'new'}});
   assert.equal(s.unconfirmed,1);
   assert.equal(s.browserPending,true);
   assert.equal(s.retryable,true);
   assert.deepEqual(s.lastExport,{path:'old-folder/图片标题.xlsx',unavailable:undefined,historyMissing:undefined});
-  assert.equal(summary({...b,lastExport:{...b.lastExport,historyMissing:true}}).lastExport.historyMissing,true);
+  assert.deepEqual(summary({...b,lastExport:{...b.lastExport,historyMissing:true}}).lastExport,
+    {path:'old-folder/图片标题.xlsx',unavailable:undefined,historyMissing:true});
+  assert.deepEqual(summary({...b,lastExport:{...b.lastExport,unavailable:'file missing'}}).lastExport,
+    {path:'old-folder/图片标题.xlsx',unavailable:'file missing',historyMissing:undefined});
   assert.ok(!Object.hasOwn(s,'entries') && !JSON.stringify(s).includes('private-source'));
   assert.equal(summary(b),s);
   assert.equal(summary({...b,entries:[entries[1]]}).retryable,false);
+  const unknown=summary({...b,entries:[{...entries[0],status:'unverified'}]});
+  assert.equal(unknown.retryable,false);
+  assert.equal(unknown.retry.unverified,1);
+  assert.equal(unknown.retry.remaining,0);
 });
 
 test('shop card projects at most 20 unresolved products and still reports deduplicated totals and recorded position',()=>{

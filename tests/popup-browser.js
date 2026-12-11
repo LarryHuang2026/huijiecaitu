@@ -41,12 +41,17 @@ async function connectPopup(cdp,targetId) {
 
 function layout() {
   const box = document.querySelector('main');
-  const ids = ['.capture-control','#shop-start','#list-open','a[href="manager.html#collection"]','.popup-footer'];
+  const ids = ['.capture-control','#quiet-downloads','#shop-start','#list-open','a[href="manager.html#collection"]',
+    '#download-progress','.popup-footer a[href="manager.html#diagnostics"]'];
+  if(!document.querySelector('#list-pause').hidden) ids.push('#list-pause');
   if(!document.querySelector('#list-actions').hidden) ids.push('#list-stop');
   const rects=ids.map(s=>document.querySelector(s).getBoundingClientRect());
   return {width:innerWidth,height:innerHeight,noHorizontalOverflow:document.documentElement.scrollWidth===document.documentElement.clientWidth,
+    // Chrome rounds the native popup viewport to integer CSS pixels. Require
+    // the controls (including the footer links) to fit, not the footer border.
     everythingFits:rects.every(r=>r.top>=0&&r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight),
-    mainFits:box.scrollHeight===box.clientHeight};
+    mainFits:box.scrollHeight===box.clientHeight, contentHeight:box.scrollHeight, visibleHeight:box.clientHeight,
+    bounds:Object.fromEntries(ids.map((s,i)=>[s,[rects[i].top,rects[i].bottom]]))};
 }
 
 (async()=>{
@@ -123,15 +128,26 @@ function layout() {
     assert.deepEqual(resumed.entries,[]);
     await popup.close().catch(()=>{});
     await source.goto(denied);
-    const deniedBatch=await t.wait(async()=> (await h.rpc('GET')).state.batches.find(b=>b.id===auto.id && b.flow.state==='paused' && b.flow.reason.includes('Temu 限制访问')),'Temu 限制访问时暂停原任务');
+    // A gate page is a wait state now; trigger the watchdog instead of waiting
+    // for the 90 s silence window.
+    await h.worker.evaluate(async id=>{
+      await transaction(s=>{
+        s.editBatch(findBatch(s,id)).flow.shop.lastSignal=Date.now()-HuiShop.maxSilence-1000;
+        shopHeartbeats.delete(id);
+        return changed();
+      });
+      await expireShops();
+    },auto.id);
+    const deniedBatch=await t.wait(async()=> (await h.rpc('GET')).state.batches.find(b=>b.id===auto.id && b.flow.state==='running' && /验证|限制访问/.test(b.flow.reason||'')),'Temu 限制访问时进入等待');
+    assert.equal(deniedBatch.paused,false);
     assert.equal(deniedBatch.folder,resumed.folder);
     assert.equal(deniedBatch.flow.shop.pageUrl,shop);
     assert.notEqual(deniedBatch.flow.shop.reachedEnd,true);
-    await assert.rejects(h.rpc('LIST_SHOP_START',{tabId:temuTab}),/Temu 限制访问/);
-    await assert.rejects(h.rpc('LIST_PREVIEW',{tabId:temuTab}),/Temu 限制访问/);
-    await assert.rejects(h.rpc('LIST_SHOP_RESUME',{id:auto.id,tabId:temuTab}),/Temu 限制访问/);
+    await assert.rejects(h.rpc('LIST_SHOP_START',{tabId:temuTab}),/验证|限制访问/);
+    await assert.rejects(h.rpc('LIST_PREVIEW',{tabId:temuTab}),/验证|限制访问/);
+    await assert.rejects(h.rpc('LIST_SHOP_RESUME',{id:auto.id,tabId:temuTab}),/未暂停|已结算/);
     popup=await native();
-    await t.wait(async()=> (await read(popup)).hint.includes('Temu 限制访问'),'原生弹窗明确显示 Temu 访问受限');
+    await t.wait(async()=> (await read(popup)).hint.includes('限制访问'),'原生弹窗明确显示访问受限');
     assert.equal((await read(popup)).disabled,true);
     await popup.close();
     await h.rpc('LIST_STOP',{id:auto.id});
@@ -145,12 +161,16 @@ function layout() {
     await t.wait(async()=> (await read(popup)).progress.includes('已保存 1 张'),'原生弹窗实时显示已保存张数');
     assert.equal((await read(popup)).error,'');
     const running=await popup.evaluate(layout);
-    assert.ok(running.everythingFits&&running.mainFits&&running.noHorizontalOverflow);
+    assert.ok(running.everythingFits&&running.mainFits&&running.noHorizontalOverflow,JSON.stringify(running));
     await click(popup,'#list-pause');
     await t.wait(async()=> (await read(popup)).progress.includes('已暂停'),'在弹窗暂停任务');
+    const paused=await popup.evaluate(layout);
+    assert.ok(paused.everythingFits&&paused.mainFits&&paused.noHorizontalOverflow,JSON.stringify(paused));
     assert.equal(await popup.evaluate(()=>document.querySelector('#list-stop').getClientRects().length),1);
     await click(popup,'#list-stop');
     await t.wait(async()=> (await read(popup)).progress.includes('已停止收录'),'暂停后仍可在弹窗结算');
+    const stopped=await popup.evaluate(layout);
+    assert.ok(stopped.everythingFits&&stopped.mainFits&&stopped.noHorizontalOverflow,JSON.stringify(stopped));
     const batch=await t.wait(async()=> (await h.rpc('GET')).state.batches.find(b=>b.flow?.tabId===tabId&&b.lastExport?.count===1),'结算实际生成标题表');
     assert.deepEqual(fs.readdirSync(path.join(t.downloads,'绘界采图',batch.folder)).sort(),['1hd-00001.jpg','图片标题.xlsx'].sort());
     await popup.close();

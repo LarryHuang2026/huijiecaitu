@@ -5,9 +5,11 @@ const {spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'..');
 const unit=fs.readdirSync(__dirname).filter(f=>f.endsWith('.test.js')).map(f=>path.join('tests',f));
 const browser=[
-  ['membership-browser'],['batch-browser'],['submission-browser'],['popup-browser'],['list-browser'],['large-list-browser'],['manager-pagination-browser'],
-  ['shop-browser'],['shop-resume-browser'],['shop-resume-browser','--recorded'],
-  ['shop-navigation-accounting-browser'],['shop-recovery-browser'],['shop-more-gate-browser'],
+  ['membership-browser'],
+  ['batch-browser'],['submission-browser'],['popup-browser'],['list-browser'],['large-list-browser'],['manager-pagination-browser'],
+  ['shop-browser'],['shop-resume-browser'],['shop-resume-browser','--recorded'],['shop-visibility-browser'],
+  ['shop-navigation-accounting-browser'],['workbook-disk-browser'],['workbook-timeout-browser'],['shop-frozen-browser'],['shop-wake-timeout-browser'],
+  ['shop-refresh-browser'],['shop-recovery-browser'],['shop-more-gate-browser'],
   ['shop-reconnect-browser'],['shop-reconnect-browser','--legacy'],['shop-reconnect-browser','--message-loss'],
   ['shop-reconnect-browser','--execution-timeout'],
   ['shop-platform-browser'],['shop-tail-browser'],['shop-retained-browser'],['shop-ownership-browser'],

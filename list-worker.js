@@ -5,10 +5,20 @@ const watching = b => b.flow?.revision === L.revision && b.flow.state === 'runni
 const flowAt = (s,id) => s.batches.find(b=>b.flow?.tabId === id && watching(b));
 const listHeartbeats=new Map();
 const listSilence=150000;
+const listMaxFreeze=20*60*1000;
+const waitingForListVisibility='原商品列表页面暂不可见（已切到其他标签或被窗口遮挡）；恢复显示后自动继续扫描';
+const waitingForListVerify='页面要求人机验证或限制访问；请在该标签完成验证，恢复后自动继续';
 function suspendFlow(s,b,reason,state='paused') {
   b=s.editBatch(b);
   listHeartbeats.delete(b.id);
-  if(b.flow.shop) shopHeartbeats.delete(b.id);
+  if(b.flow.shop) {
+    shopHeartbeats.delete(b.id);
+    dispatchedTurns.delete(b.flow.tabId);
+    if(b.flow.shop.repair) {
+      endShopRepair(b.flow);
+      reason+=' · 已恢复原分页断点';
+    }
+  }
   Object.assign(b.flow,{ state,reason }); b.paused=true; log(s,reason,b);
   return b;
 }
@@ -17,14 +27,29 @@ const tellTab = (tabId,id,lease,stop=false) => listMessage(tabId,'LIST_WATCH_V2'
 const sameListDocument=(tab,link)=>Boolean(tab?.url && !tab.discarded && !tab.pendingUrl && C.url(link)===C.url(tab.url));
 async function expireLists() {
   if(!listHeartbeats.size) return;
+  const stale=[...listHeartbeats].filter(([,at])=>Date.now()-at>=listSilence).map(([id])=>id);
+  if(!stale.length) return;
+  const tabs=await queryShopTabs().catch(()=>undefined);
+  const byTab=tabs && new Map(tabs.map(tab=>[tab.id,tab]));
   await transaction(s=>{
     let dirty=false;
-    for(const [id,at] of listHeartbeats) {
-      if(Date.now()-at<listSilence) continue;
-      const b=findBatch(s,id);
-      if(b && watching(b) && !b.flow.shop) {
-        suspendFlow(s,b,'来源页连续识别未响应，已暂停。请回原列表，等页面加载后继续。'); dirty=true;
-      } else listHeartbeats.delete(id);
+    for(const id of stale) {
+      let b=findBatch(s,id);
+      if(!b || !watching(b) || b.flow.shop) {listHeartbeats.delete(id); continue;}
+      // A frozen tab is a wait state, not a failure: keep the batch running so
+      // queued images still download and resume needs no manual restart.
+      const tab=byTab?.get(b.flow.tabId);
+      if(tab?.frozen) {
+        b=s.editBatch(b);
+        b.flow.waitingSince ||= Date.now();
+        if(Date.now()-b.flow.waitingSince<=listMaxFreeze) {
+          b.flow.reason=waitingForListVisibility;
+          listHeartbeats.set(id,Date.now());
+          dirty=true;
+          continue;
+        }
+      }
+      suspendFlow(s,b,'来源页连续识别未响应，已暂停。请回原列表，等页面加载后继续。'); dirty=true;
     }
     return dirty?changed():result();
   });
@@ -127,24 +152,36 @@ async function listCommand(m,sender) {
   });
   if(m.type==='LIST_SCAN' || m.type==='LIST_HEARTBEAT') {
     const tabId=sender.tab.id;
-    const value=await transaction(async s=>{
+    const tab=await getShopTab(tabId).catch(()=>null);
+    const value=await transaction(s=>{
       let b=flowAt(s,tabId);
       if(!b || b.id!==m.id || b.flow.shop || b.flow.listLease!==m.lease) return result({follow:false});
-      if(C.url(sender.url)!==C.url(m.link) || !sameListDocument(await chrome.tabs.get(tabId).catch(()=>null),m.link)) return result({follow:true,stale:true});
+      if(C.url(sender.url)!==C.url(m.link) || !sameListDocument(tab,m.link)) return result({follow:true,stale:true});
       const loc=L.route(m.link);
       if(m.type==='LIST_HEARTBEAT' && m.hidden===true) {
-        suspendFlow(s,b,'来源标签在后台，扫描已暂停。请返回原列表后继续。');
-      } else if(m.blocked || loc?.scope!==b.flow.scope) {
-        suspendFlow(s,b,m.blocked?'遇到验证或访问限制，已暂停':'列表、站点或筛选条件已改变，已暂停');
+        listHeartbeats.set(b.id,Date.now());
+        if(b.flow.reason===waitingForListVisibility) return result({follow:true});
+        b=s.editBatch(b); b.flow.reason=waitingForListVisibility;
+        return changed({follow:true});
+      } else if(m.blocked) {
+        // A verification wall is a wait state: keep watching so the same batch
+        // resumes by itself once the page returns.
+        listHeartbeats.set(b.id,Date.now());
+        if(b.flow.reason===waitingForListVerify) return result({follow:true});
+        b=s.editBatch(b); b.flow.reason=waitingForListVerify;
+        return changed({follow:true});
+      } else if(loc?.scope!==b.flow.scope) {
+        suspendFlow(s,b,'列表、站点或筛选条件已改变，已暂停');
       } else if (m.version!==L.snapshotVersion || m.failed || m.type==='LIST_SCAN' && !Array.isArray(m.inputs)) {
         suspendFlow(s,b,'来源页识别脚本已失效或执行失败，请刷新店铺页后继续');
       } else if (m.type==='LIST_HEARTBEAT') {
         listHeartbeats.set(b.id,Date.now());
+        if([waitingForListVisibility,waitingForListVerify].includes(b.flow.reason) || b.flow.waitingSince){b=s.editBatch(b); b.flow.reason=''; delete b.flow.waitingSince; return changed({follow:true});}
         return result({follow:true});
       } else {
         listHeartbeats.set(b.id,Date.now());
         const rows=L.rows(m.inputs,m.link);
-        try { b=s.editBatch(b); enqueueList(s,b,rows,loc); }
+        try { b=s.editBatch(b); if([waitingForListVisibility,waitingForListVerify].includes(b.flow.reason)) b.flow.reason=''; delete b.flow.waitingSince; enqueueList(s,b,rows,loc); }
         catch(e) { suspendFlow(s,b,'无法分配编号：'+e.message); }
       }
       return changed({follow:watching(findBatch(s,b.id))});
@@ -209,11 +246,10 @@ async function listCommand(m,sender) {
       if(!b?.flow || b.flow.state==='stopped') throw Error('此任务已结算');
       if(m.type==='LIST_PAUSE' && !watching(b)) throw Error('此任务已暂停');
       const stop=m.type==='LIST_STOP';
-      const wasWatching=watching(b);
+      const watcher=watching(b)?{id:b.id,lease:b.flow.listLease,tabId:b.flow.tabId,job:b.flow.shop?shopJob(b):null}:null;
       b=suspendFlow(s,b,stop?'已停止；未开始的图片留在队列':'已手动暂停',stop?'stopped':'paused');
-      if(b.flow.shop) dispatchedTurns.delete(b.flow.tabId);
       if(stop && b.flow.shop) {delete b.flow.shop.turn; delete b.flow.shop.opening;}
-      return changed(wasWatching?{id:b.id,lease:b.flow.listLease,tabId:b.flow.tabId,job:b.flow.shop?shopJob(b):null}:null);
+      return changed(watcher);
     });
     kick();
     if(watcher) {
@@ -238,26 +274,37 @@ async function listCommand(m,sender) {
   throw Error('未知列表操作');
 }
 function checkListTab(tabId, url) {
-  listReady.then(()=>transaction(async s=>{
-    const b=flowAt(s,tabId);
-    if(!b) return result();
-    if(b.flow.shop && url) {
-      const tab=await chrome.tabs.get(tabId).catch(()=>null);
-      if(tab) {
-        const r=await advanceShop(s,b,tab,false);
+  const token={};
+  pendingListTabChecks.set(tabId,token);
+  listReady.then(async()=>{
+    const tab=url?await getShopTab(tabId):null;
+    return transaction(s=>{
+      if(pendingListTabChecks.get(tabId)!==token) return result();
+      const b=flowAt(s,tabId);
+      if(!b) return result();
+      if(url && tab && b.flow.shop) {
+        if(shopTabStable(tab) && tab.status==='complete' && !shopLocation(b,tab.url) && !b.flow.shop.turn && !b.flow.shop.opening) {
+          const back=returnToRecordedPage(s,b,tab.url);
+          if(back) return changed({job:null,opening:back});
+        }
+        const r=advanceShop(s,b,tab,false);
         const current=findBatch(s,b.id), sh=current.flow.shop;
-        const job=watching(current)&&shopTabStable(tab)&&!sh.turn&&!sh.opening&&!sh.refresh&&shopLocation(current,tab.url)?shopJob(current):null;
+        const job=watching(current)&&shopTabStable(tab)&&!sh.turn&&!sh.opening&&shopLocation(current,tab.url)?shopJob(current):null;
         return r.changed?changed({job}):result({job});
       }
-    }
-    if(!b.flow.shop && url && L.route(url)?.scope===b.flow.scope) return result();
-    suspendFlow(s,b,url?'已离开原商品列表或筛选已改变':'来源标签已关闭');
-    return changed({});
-  })).then(async update=>{
+      if(url && tab && (tab.pendingUrl || L.route(tab.url)?.scope===b.flow.scope)) return result();
+      suspendFlow(s,b,tab?'已离开原商品列表或筛选已改变':'来源标签已关闭');
+      return changed({});
+    });
+  }).then(async update=>{
     if(!update) return;
+    if(update.opening) launchShopTurn(tabId,update.opening.id,update.opening.epoch,'opening');
     if(update.job) await wakeIfCurrent(tabId,update.job);
     kick();
-  }).catch(report);
+  }).catch(report).finally(()=>{
+    if(pendingListTabChecks.get(tabId)===token) pendingListTabChecks.delete(tabId);
+  });
 }
+const pendingListTabChecks=new Map();
 chrome.tabs.onRemoved.addListener(id=>{dispatchedTurns.delete(id);checkListTab(id);});
 chrome.tabs.onUpdated.addListener((id,change,tab)=>{const url=change.url || (change.status==='complete' && tab.url); if(url) checkListTab(id,url);});

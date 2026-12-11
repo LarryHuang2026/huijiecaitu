@@ -31,7 +31,7 @@
     const stats={mall:false,grids:0,cards:0,excluded:0,association:0,waitingImage:0,unrecognizedImage:0,imageConflict:0,pendingPixels:0};
     try {
       const revision=watch.revision();
-      const current=()=>active() && link===location.href && revision===watch.revision();
+      const current=()=>active() && !document.hidden && link===location.href && revision===watch.revision();
       const inputs=loc && !blocked ? await HuiProduct.sliced(HuiProduct.scanSteps(document,link,loc,stats,document,undefined,watch.cache),current) : [];
       if(!inputs || !current()) return null;
       return { version:L.snapshotVersion, link, inputs, blocked, stats };
@@ -49,12 +49,14 @@
   }
   function schedule(w) {
     if (watchState!==w) return;
+    if (document.hidden) return;
     if (w.busy) { w.again=true; return; }
     if (w.timeout) return;
     w.timeout=setTimeout(()=>{w.timeout=null; run(w);},Math.max(600,1600-(Date.now()-w.lastScan)));
   }
   async function run(w) {
     if (watchState!==w) return;
+    if (document.hidden) return;
     w.busy=true;
     w.lastScan=Date.now();
     try {
@@ -88,15 +90,19 @@
     w.observer=HuiProduct.watchProducts(document,()=>schedule(w));
     w.interval=setInterval(()=>{
       const now=Date.now();
+      if(now-w.lastHeartbeat>=30000) {w.lastHeartbeat=now; heartbeat(w, document.hidden);}
+      // Nothing below is useful while hidden; visibilitychange restarts it.
+      if(document.hidden) return;
       if(w.url!==location.href) {w.url=location.href; schedule(w);}
       if(w.stale && now-w.lastRetry>=3000) {w.lastRetry=now; schedule(w);}
       if(now-w.lastAudit>=auditMs) {w.lastAudit=now; w.observer.cache.reset(); schedule(w);}
-      if(now-w.lastHeartbeat>=30000) {w.lastHeartbeat=now; heartbeat(w);}
     },1000);
     if(document.hidden) heartbeat(w,true); else run(w);
   }
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden && watchState) heartbeat(watchState,true);
+    if(!watchState) return;
+    if(document.hidden) heartbeat(watchState,true);
+    else {watchState.lastHeartbeat=Date.now(); schedule(watchState);}
   });
   let preview;
   function previewPage() {

@@ -199,6 +199,20 @@ const server=http.createServer(async(req,res)=>{
     const {id,lease}=await h.rpc('LIST_START',{tabId:nextSource,...lock(r),kind:'download',mode:'image_title',options});
     await t.wait(async()=> (await get(id)).entries.filter(e=>e.status==='done').length===2,'本页两张写入');
     await banner.getByText('已收录 2 · 已保存 2 张',{exact:true}).waitFor();
+    const beat=await h.worker.evaluate(async ({id,lease,url,tabId,hidden})=>{
+      const sender={tab:{id:tabId},url};
+      return listCommand({type:'LIST_HEARTBEAT',id,lease,link:url,version:HuiList.snapshotVersion,hidden},sender);
+    },{id,lease,url:list,tabId:nextSource,hidden:true});
+    assert.equal(beat.follow,true,'页面暂不可见时保留连续任务');
+    const held=await get(id);
+    assert.equal(held.flow.state,'running');
+    assert.match(held.flow.reason,/暂不可见/);
+    const back=await h.worker.evaluate(async ({id,lease,url,tabId})=>{
+      const sender={tab:{id:tabId},url};
+      return listCommand({type:'LIST_HEARTBEAT',id,lease,link:url,version:HuiList.snapshotVersion,hidden:false},sender);
+    },{id,lease,url:list,tabId:nextSource});
+    assert.equal(back.follow,true);
+    assert.equal((await get(id)).flow.reason,'','恢复可见后清空等待原因');
     const savedBeforeTimeout=(await get(id)).entries.map(e=>[e.number,e.downloadId]);
     await h.worker.evaluate(async id=>{listHeartbeats.set(id,Date.now()-listSilence-1000);await expireLists();},id);
     const timedOut=await get(id);
