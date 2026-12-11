@@ -29,6 +29,17 @@ test('Temu access denial is recognized from the host and path, not a query value
   for(const link of [undefined,temu,temu+'&ref=/bgn_no_access.html',denied.replace('temu.com','temu.com.evil.test'),denied.replace('.html','Xhtml')]) assert.equal(L.temuAccessDenied(link),false);
 });
 
+test('verification and checkpoint pages are recognized as access gates',()=>{
+  for(const link of [
+    'https://www.temu.com/bgn_verification.html?_x_sessn_id=x&verifyCode=1',
+    'https://www.temu.com/us/login.html',
+    'https://www.temu.com/checkpoint/continue',
+    'https://www.amazon.com/checkpoint/continue?returnTo=%2Fs%3Fme%3DA1'
+  ]) assert.equal(L.accessGate(link),true,link);
+  for(const link of [undefined,'https://www.temu.com/mall.html?mall_id=1','https://www.temu.com/bgn_verification.html.evil.test','https://www.amazon.com/dp/B000000000'])
+    assert.equal(L.accessGate(link),false,String(link));
+});
+
 test('strict rows only accept matching product site, adapter revision and asset paths',()=>{
   const good='https://img.kwcdn.com/product/fancy/real.jpg';
   const base={productRevision:L.revision,pageUrl:'https://www.temu.com/art-g-111.html',title:'Wall art',preview:good};

@@ -120,8 +120,9 @@
     cache ? cache.read(card, type, link, inspect) : inspect();
   function* temuStockSteps(doc,grid,cache,paths=pathChecks()) {
     const seller=L.temuMallId(doc.URL), site=origin(doc.URL), cards=new Map();
+    const candidates=grid.querySelectorAll(temuMallCard);
     let conflict=false;
-    for(const card of grid.querySelectorAll(temuMallCard)) {
+    for(const card of candidates) {
       yield;
       const record=cached(cache,card,'stock',doc.URL,()=>{
         if(excludedTemuCard(card,paths)) return null;
@@ -135,7 +136,7 @@
       conflict ||= record.conflict;
       cards.set(card,record);
     }
-    return {cards,conflict};
+    return {cards,conflict,count:candidates.length};
   }
   function note(counts,key,reason) {
     if(key && counts.issues) counts.issues.set(key,reason);
@@ -174,16 +175,16 @@
     }
     return titles.size === 1 ? [...titles][0] : '';
   }
-  function* scanTemuMallSteps(doc, link, counts, scope=doc, stock, cache) {
+  function* scanTemuMallSteps(doc, link, counts, scope=doc, stock, cache, firstUsable=false) {
     const area=scope===doc ? yield* shopAreaSteps(doc,'temu',{},cache) : null;
     const grid=scope===doc ? area?.grid : scope;
     counts.mall = true;
     counts.grids = Number(Boolean(grid));
     if (!grid) return [];
     const rows = new Map();
-    const {cards,conflict}=stock || area?.stock || (yield* temuStockSteps(doc,grid,cache));
+    const {cards,conflict,count}=stock || area?.stock || (yield* temuStockSteps(doc,grid,cache));
     if (conflict) return [];
-    counts.cards = grid.querySelectorAll(temuMallCard).length;
+    counts.cards = count;
     counts.excluded += counts.cards-cards.size;
     for (const [card,{id,links,valid}] of cards) {
       yield;
@@ -192,6 +193,7 @@
       const reason=issue || (row && !row.previewArea && !rows.has(id) ? 'pendingPixels' : '');
       if(reason) { counts[reason]++; note(counts,key,reason); }
       if(row?.previewArea && 'resolvedCards' in counts) counts.resolvedCards++;
+      if(firstUsable && row?.previewArea) return [row];
       if(row && (!rows.has(id) || row.previewArea && !rows.get(id).previewArea)) rows.set(id,row);
       if (rows.size>=L.limit) break;
     }
@@ -238,10 +240,10 @@
     return {row:{productRevision:L.revision,pageUrl:anchor.url,preview:top.url,
       candidates:[...new Set([top.original,...usable.map(x=>x.url)])],previewArea,title}};
   }
-  function* scanSteps(doc, link, loc, counts, scope=doc, stock, cache) {
+  function* scanSteps(doc, link, loc, counts, scope=doc, stock, cache, firstUsable=false) {
     const a = adapters[loc.kind];
     if (!a) return [];
-    if (loc.kind==='temu' && /\/mall\.html$/i.test(new URL(link).pathname) && (scope!==doc || doc.querySelector(temuMallGrid) || doc.querySelector(temuMallCard))) return yield* scanTemuMallSteps(doc,link,counts,scope,stock,cache);
+    if (loc.kind==='temu' && /\/mall\.html$/i.test(new URL(link).pathname) && (scope!==doc || doc.querySelector(temuMallGrid) || doc.querySelector(temuMallCard))) return yield* scanTemuMallSteps(doc,link,counts,scope,stock,cache,firstUsable);
     const rows = new Map();
     const paths=pathChecks();
     const cards=scope.querySelectorAll(a.card);
@@ -254,6 +256,7 @@
       if(!row) { if(issue) note(counts,key,issue); continue; }
       if(!row.previewArea) note(counts,key,'pendingPixels');
       if(row.previewArea && 'resolvedCards' in counts) counts.resolvedCards++;
+      if(firstUsable && row.previewArea) return [row];
       const old=rows.get(id);
       if (!old || row.previewArea && !old.previewArea) rows.set(id,row);
       else if (old.preview===row.preview && !old.title) rows.set(id,{...old,title:row.title});
@@ -475,10 +478,7 @@
       for(let owner=card;owner;owner=owner.parentElement?.closest(productNodes)) cache.dirty(owner);
     };
     const bump=()=>{revision++; invalidate();};
-    function relevant(r, scoped) {
-      const n=r.target.nodeType===3?r.target.parentElement:r.target;
-      if(!n) return false;
-      const card=n.closest?.(productNodes);
+    function relevant(r,n,card,scoped) {
       if(r.type==='attributes') {
         if(n.matches(regions+','+productNodes)) return true;
         if(card) return !['title','aria-label','aria-busy','aria-current'].includes(r.attributeName) || n.matches(visual);
@@ -524,7 +524,7 @@
         const identity=record.type==='attributes' && identityAttrs.has(record.attributeName);
         const wrapper=record.type==='attributes' && !card && pathAttrs.has(record.attributeName) &&
           node.querySelector?.(productNodes);
-        if(!ancestor && !wrapper && !(identity ? card || node.matches?.(boundaryMarkers) : relevant(record,scoped))) continue;
+        if(!ancestor && !wrapper && !(identity ? card || node.matches?.(boundaryMarkers) : relevant(record,node,card,scoped))) continue;
         changed=true;
         if(card && card!==scope) {
           // Nested cards can affect the enclosing card's ownership checks.

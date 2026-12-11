@@ -89,7 +89,10 @@ const testCases=[
         await t.wait(async()=>{
           const b=(await h.rpc('GET')).state.batches.find(b=>b.id===id);
           return b.flow.shop.page==='page=3' && b.flow.shop.scan?.areaHint==='ambiguous' && b.flow.shop.scan.controlHint==='unscoped';
-        },'多个候选商品区时只报告看到控件，不翻页');
+        // 0.6.29 gives a clicked "加载更多" up to 30 seconds before following
+        // an explicit next-page link, so this synthetic transition can exceed
+        // the default 25-second wait.
+        },'多个候选商品区时只报告看到控件，不翻页',40000);
         assert.equal(p.url(),third);
         await p.locator('#other-grid').evaluate(n=>n.remove());
         await t.wait(async()=>{

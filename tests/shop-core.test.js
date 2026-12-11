@@ -123,12 +123,35 @@ test('direct open uses only the recorded safe page without guessing or copying p
   assert.equal(S.recordedPage(null),null);
 });
 
+test('repair only opens a recorded historical page with known unresolved IDs',()=>{
+  const later=temu+'&page=3', loc=S.route(later), second=temu+'&page=2';
+  const sh={storeId:loc.id,platform:loc.kind,page:loc.page,pageUrl:later,finishedPages:['first','page=2'],gaps:{
+    first:{pending:['temu:13']},'page=2':{pending:['temu:21']},'page=3':{pending:['temu:31'],url:later}
+  }};
+  const flow={scope:loc.scope,shop:sh};
+  assert.deepEqual(S.gapPage(flow,'first'),{loc:S.route(temu),url:temu});
+  assert.equal(S.gapPage(flow,'page=2'),null,'never guess a legacy later page');
+  assert.equal(S.gapPage(flow,'page=3'),null,'current page has its own resume path');
+  sh.gaps['page=2'].url=second+'&_x_sessn_id=private';
+  assert.deepEqual(S.gapPage(flow,'page=2'),{loc:S.route(second),url:second});
+  for(const url of [later,second.replace('123456','789012'),second.replace('www.temu.com','temu.com'),second+'&filter_items=1']) {
+    sh.gaps['page=2'].url=url;
+    assert.equal(S.gapPage(flow,'page=2'),null,url);
+  }
+  sh.gaps.first.pending=[];
+  sh.gaps.first.unknown=true;
+  assert.equal(S.gapPage(flow,'first'),null);
+});
+
 test('only a verified product anchors progress; seek requires an intact verified prefix',()=>{
   const documentId='1cfba1e7-d819-481a-a8f2-8c07f2f7d823';
   const anchor={key:'temu:3',documentId,offset:-30};
   const verified=['temu:1','temu:2','temu:3','temu:4'];
   const saved=S.checkpoint(anchor,'first',verified);
   assert.deepEqual(saved,{...anchor,page:'first'});
+  const scrolled=S.checkpoint({...anchor,scrollTop:2345},'first',verified);
+  assert.deepEqual(scrolled,{...anchor,scrollTop:2345,page:'first'});
+  for(const bad of [NaN,-1,1.5,'120']) assert.equal(S.checkpoint({...anchor,scrollTop:bad},'first',verified).scrollTop,undefined);
   assert.equal(S.checkpoint({...anchor,key:'temu:9'},'first',verified),null);
   assert.equal(S.checkpoint({...anchor,offset:NaN},'first',verified),null);
   const current={documentId,visible:{...anchor,offset:-32},ordered:['temu:2','temu:3'],verified};
@@ -169,6 +192,22 @@ test('a reachable tail action does not require the grid box to reach bottom, but
   assert.equal(S.decide({...d,canScroll:true}),'scroll');
   assert.equal(S.decide({...d,control:'next'}),'wait');
   assert.equal(S.decide({...d,control:'end'}),'wait');
+});
+
+test('a slow load-more blocks scroll, retries and finalization until the grace expires or new rows arrive',()=>{
+  const d={area:true,stable:true,control:'more',bottom:true,rows:373,unresolved:0,age:40000,pressed:true};
+  for(const control of ['more','next','end','loading','unknown']) {
+    for(const canScroll of [true,false]) {
+      assert.equal(S.decide({...d,control,canScroll,idle:29000,sinceMore:29999}),'wait');
+    }
+  }
+  assert.equal(S.decide({...d,idle:30000,sinceMore:30000}),'timeout');
+  assert.equal(S.recovery({...d,moreReady:true}),'retry-more');
+  assert.equal(S.decide({...d,pressed:false,control:'end',idle:1100,sinceMore:4000}),'end');
+  for(const scrollDelay of [600,900]) {
+    assert.equal(S.decide({...d,pressed:false,canScroll:true,idle:1100,scrollDelay,sinceScroll:scrollDelay-1}),'wait');
+    assert.equal(S.decide({...d,pressed:false,canScroll:true,idle:1100,scrollDelay,sinceScroll:scrollDelay}),'scroll');
+  }
 });
 
 test('load-more text is exact across supported locales, not a prefix match',()=>{

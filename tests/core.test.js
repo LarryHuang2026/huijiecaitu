@@ -8,12 +8,17 @@ const px = 'https://images.pexels.com/photos/123/pexels-photo-123.jpeg';
 const progress = (statuses, options = {}) => C.batchProgress({ mode:'image_title', entries:statuses.map(status => ({ status })), ...options });
 test('batch progress counts success, failed, processing and waiting separately', () => {
   assert.deepEqual(progress(['done','failed','preparing','submitting','downloading','queued']), {
-    total:6, done:1, failed:1, processing:3, remaining:1, exported:0, writing:false, excel:'waiting', status:'running'
+    total:6, done:1, failed:1, unverified:0, processing:3, remaining:1, exported:0, writing:false, excel:'waiting', status:'running'
   });
   assert.equal(progress(['queued'], { paused:true }).status, 'paused');
   assert.equal(progress(['done','failed'], { paused:true }).status, 'failed');
   assert.equal(progress(['done','queued']).status, 'queued');
   assert.equal(progress([], { mode:'image_only' }).status, 'queued');
+});
+test('missing download history is neither success, a pending download nor a retryable failure', () => {
+  const p=progress(['done','unverified'],{lastExport:{count:1}});
+  assert.deepEqual([p.done,p.failed,p.remaining,p.unverified,p.excel,p.status],[1,0,0,1,'partial','unverified']);
+  assert.deepEqual(C.sheetRows([{status:'unverified',number:'0001',title:'Old'}]),[]);
 });
 test('image-only batch completes when every image is verified', () => {
   assert.equal(progress(['done','done'], { mode:'image_only' }).status, 'complete');
@@ -75,6 +80,19 @@ test('browser confirmation excludes interrupted, missing and renamed images', ()
   assert.equal(C.resultOf({...actual,exists:false},expected).status,'failed');
   assert.equal(C.resultOf({...actual,state:'interrupted'},expected).status,'failed');
   assert.equal(C.resultOf({...actual,state:'in_progress'},expected),null);
+});
+test('disk verification only uses a numbered JPG/PNG in the expected local batch path', () => {
+  const dir='绘界采图/batch', number='雪 #%-01', relative=dir+'/'+number+'.jpg';
+  const disk=C.localImageUrl;
+  assert.equal(disk('D:\\下载\\'+relative.replaceAll('/','\\'),dir,number,relative),
+    'file:///D:/%E4%B8%8B%E8%BD%BD/%E7%BB%98%E7%95%8C%E9%87%87%E5%9B%BE/batch/%E9%9B%AA%20%23%25-01.jpg');
+  assert.match(disk('/home/me/'+relative,dir,number,relative),/^file:\/\/\/home\/me\//);
+  for (const prefix of ['//server/share/','//?/D:/','/tmp/../','D:relative/','a/','https://host/','D:/root:stream/']) {
+    assert.equal(disk(prefix+relative,dir,number,relative),'',prefix);
+  }
+  assert.equal(disk('D:/'+relative,dir,'other',relative),'');
+  assert.equal(disk('D:/'+relative,dir,number,'other/batch/'+number+'.jpg'),'');
+  assert.equal(C.resultOf({state:'complete',filename:'D:/'+relative,exists:false},relative,false).status,'done');
 });
 test('magic bytes exclude HTML and unsupported types; decoded separately by browser', () => {
   assert.equal(C.imageExt(Buffer.from('<!doctype html>')),'');

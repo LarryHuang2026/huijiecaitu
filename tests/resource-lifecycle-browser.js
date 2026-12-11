@@ -1,9 +1,13 @@
 'use strict';
 const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
 const {suite}=require('./browser-harness');
 
 const url='http://127.0.0.1:11111/hui-list';
 const asset='http://127.0.0.1:11111/ui-only.jpg';
+const photo=frame=>'<img id="photo" width="100" height="80" src="/'+frame+'.jpg" alt="'+frame+' artwork" onclick="this.dataset.nativeClick=1">';
+const jpeg=fs.readFileSync(path.join(__dirname,'test.jpg'));
 const detailsURL=/批次明细(?: \(\d+\))?\.json$/;
 const collect=async cdp=>{
   await cdp.send('HeapProfiler.collectGarbage');
@@ -16,9 +20,18 @@ const collect=async cdp=>{
   const t=suite({extraArgs:['--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND']});
   try {
     const h=await t.launch(), p=await h.context.newPage();
-    await p.route('**/*',r=>r.request().url()===url?r.fulfill({body:'<iframe src="/frame"></iframe><div id="paint">initial</div>',contentType:'text/html'}):
-      r.request().url().endsWith('/frame')?r.fulfill({body:'<p>visible frame</p>',contentType:'text/html'}):r.abort());
+    await p.route('**/*',r=>r.request().url()===url?r.fulfill({body:photo('top')+'<iframe src="/frame"></iframe><div id="paint">initial</div>',contentType:'text/html'}):
+      r.request().url().endsWith('/frame')?r.fulfill({body:photo('frame'),contentType:'text/html'}):
+      ['/top.jpg','/frame.jpg'].includes(new URL(r.request().url()).pathname)?r.fulfill({body:jpeg,contentType:'image/jpeg'}):r.abort());
     await p.goto(url);
+    const frame=p.frameLocator('iframe');
+    await frame.locator('#photo').waitFor();
+    assert.equal(await p.locator('html.click-image-extension-on').count(),0);
+    assert.equal(await frame.locator('html.click-image-extension-on').count(),0);
+    // Only the top frame gets the static shop scripts. Capture opts into all frames.
+    await h.rpc('ENABLE',{enabled:true});
+    await p.locator('html.click-image-extension-on').waitFor({state:'attached'});
+    await frame.locator('html.click-image-extension-on').waitFor({state:'attached'});
     const cdp=await h.context.newCDPSession(p), worlds=[];
     cdp.on('Runtime.executionContextCreated',({context:c})=>{if(c.origin===h.ext) worlds.push(c.id);});
     await cdp.send('Runtime.enable');
@@ -28,7 +41,18 @@ const collect=async cdp=>{
       assert.ok(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));
       return r.result.value;
     };
+    const frames=await Promise.all(worlds.map(id=>isolated(id,'location.pathname')));
+    assert.deepEqual(frames.sort(),['/frame','/hui-list']);
     for(const id of worlds) await isolated(id,"globalThis.stateEvents=0;chrome.storage.onChanged.addListener((c,a)=>{if(a==='local'&&c.huiIndexV2) stateEvents++});true");
+    const photos=[p.locator('#photo'),frame.locator('#photo')];
+    for(const image of photos) await image.click();
+    const readItems=async()=> (await h.rpc('GET')).state.items;
+    const picked=await t.wait(async()=>{
+      const items=await readItems();
+      return items.length===2 && items.map(item=>item.title).sort();
+    },'网页及 iframe 各收藏一张图片');
+    assert.deepEqual(picked,['frame artwork','top artwork']);
+    for(const image of photos) assert.equal(await image.getAttribute('data-native-click'),null,'开启后拦截点图');
     const before=await collect(cdp);
     await h.worker.evaluate(async asset=>{
       const entries=Array.from({length:2200},(_,i)=>({id:'e'+i,number:'1hd-'+String(i+1).padStart(5,'0'),title:'商品 '+i,
@@ -52,12 +76,14 @@ const collect=async cdp=>{
     const after=await collect(cdp);
     assert.equal(await p.locator('#paint').textContent(),'frame 23');
     const availability=await Promise.all(worlds.map(id=>isolated(id,"chrome.storage.local.get('huiIndexV2').then(r=>!!r.huiIndexV2,()=>false)")));
-    await h.rpc('ENABLE',{enabled:true});
-    await p.locator('html.click-image-extension-on').waitFor({state:'attached'});
-    await p.frameLocator('iframe').locator('html.click-image-extension-on').waitFor({state:'attached'});
     await h.rpc('ENABLE',{enabled:false});
     await p.locator('html.click-image-extension-on').waitFor({state:'detached'});
-    await p.frameLocator('iframe').locator('html.click-image-extension-on').waitFor({state:'detached'});
+    await frame.locator('html.click-image-extension-on').waitFor({state:'detached'});
+    for(const image of photos) {
+      await image.click();
+      assert.equal(await image.getAttribute('data-native-click'),'1','关闭后不拦截点图');
+    }
+    assert.equal((await readItems()).length,2);
     const card=h.ui.locator('#batch-resource-test');
     await card.getByText('各图片状态',{exact:true}).click();
     await card.locator('li').first().waitFor();

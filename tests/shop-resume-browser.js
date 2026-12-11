@@ -56,6 +56,7 @@ const server=http.createServer((req,res)=>{
       redirect=true;
       const wrong=await openRecorded();
       await wrong.waitForURL(base+'/hui-list?mall_id=76',{waitUntil:'load'});
+      await t.wait(()=>h.ui.evaluate(async url=>(await chrome.tabs.query({})).some(tab=>tab.url===url&&!tab.pendingUrl&&tab.status==='complete'),wrong.url()),'Chrome 已提交重定向后的跨店页面');
       await batch.getByRole('button',{name:'从原列表继续'}).click();
       await h.ui.locator('#message').getByText(/网站没有停在本批原分页/).waitFor();
       assert.deepEqual(await get(),paused);

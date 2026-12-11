@@ -201,10 +201,30 @@ async function gcFootprint(cdp) {
     },Array.from({length:30},(_,index)=>image(700+index)));
     const [loaded]=await Promise.all([sample({p,cdp},4200),loadBurst]);
     checkBudget('分批加载图片并更新卡片',loaded);
-    const cover=await h.context.newPage();
-    await cover.bringToFront();
-    await t.wait(async()=>await h.worker.evaluate(()=>perf.background)>0,'后台标签主动上报暂停');
-    await cover.close();
+    // The automated browser may report every tab as visible even after
+    // bringToFront(). Drive only the visibility input in the real script's
+    // isolated world; this does not verify native tab switching.
+    const setHidden=hidden=>h.worker.evaluate(async ({tabId,hidden})=>{
+      await chrome.scripting.executeScript({target:{tabId},func:hidden=>{
+        Object.defineProperties(document,{
+          hidden:{value:hidden,configurable:true},
+          visibilityState:{value:hidden?'hidden':'visible',configurable:true}
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+      },args:[hidden]});
+    },{tabId,hidden});
+    const backgroundBefore=await h.worker.evaluate(()=>perf.background);
+    await setHidden(true);
+    await t.wait(async()=>await h.worker.evaluate(()=>perf.background)>backgroundBefore,'后台标签主动上报暂停');
+    const scanCounters=()=>h.worker.evaluate(()=>({scans:perf.scans,rows:perf.rows,background:perf.background}));
+    const stopped=await scanCounters();
+    await sleep(1500);
+    assert.equal(stopped.background,backgroundBefore+1);
+    assert.deepEqual(await scanCounters(),stopped,'后台暂停后不重复上报或扫描');
+    await setHidden(false);
+    await p.evaluate(html=>document.querySelector('.js-goods-list').insertAdjacentHTML('beforeend',html),card(2303));
+    await sleep(1800);
+    assert.deepEqual(await scanCounters(),stopped,'重新可见不应自行重启已暂停的任务');
     console.log(JSON.stringify({scenario:'延迟图片加载与卡片更新',sample:loaded}));
     await p.close();
   } finally {await clean.close(); await t.close();}

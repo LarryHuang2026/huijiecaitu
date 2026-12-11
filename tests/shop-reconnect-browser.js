@@ -101,17 +101,20 @@ const server=http.createServer((req,res)=>{
       const otherJob=await h.rpc('LIST_SHOP_START',{tabId:otherTab});
       await wait(otherJob.id,b=>b.entries[0]?.status==='done','重连等待不阻塞其他批次落盘');
       assert.equal((await get(id)).flow.state,'running','其他批次落盘应早于注入超时');
-      const paused=await wait(id,b=>b.flow.state==='paused','注入超时后暂停原批次');
-      assert.match(paused.flow.reason,/自动重连未成功：探测整店识别脚本超时（8 秒内未收到 Chrome 执行结果）/);
-      assert.equal(paused.flow.shop.reconnectTried,true);
-      assert.equal(paused.flow.shop.reachedEnd,undefined);
-      assert.equal(paused.lastExport,undefined);
-      assert.equal(paused.entries[0].downloadId,first.entries[0].downloadId);
+      // An unresponsive renderer is a wait state; the batch stays collectable
+      // and the watchdog gets another attempt instead of demanding a restart.
+      const waiting=await wait(id,b=>/没有响应/.test(b.flow.reason||'') && b,'注入超时后进入等待而不是暂停');
+      assert.equal(waiting.flow.state,'running');
+      assert.equal(waiting.paused,false);
+      assert.equal(waiting.flow.shop.reconnectTried,false);
+      assert.equal(waiting.flow.shop.reachedEnd,undefined);
+      assert.equal(waiting.lastExport,undefined);
+      assert.equal(waiting.entries[0].downloadId,first.entries[0].downloadId);
       assert.equal(await h.worker.evaluate(()=>globalThis.huiTestBlocked),1);
       await h.worker.evaluate(()=>globalThis.huiTestRestore());
       await p.evaluate(grid=>document.querySelector(grid).insertAdjacentHTML('afterend','<p data-testid="end-of-list">End</p>'),grid);
-      await h.rpc('LIST_SHOP_RESUME',{id,tabId});
-      const finished=await wait(id,b=>b.lastExport?.count===2,'恢复原批次，新增一张且同目录导出');
+      await tickStale(id);
+      const finished=await wait(id,b=>b.lastExport?.count===2,'页面恢复后自动重连并导出原批次');
       assert.equal(finished.entries[0].downloadId,first.entries[0].downloadId);
       assert.equal(finished.folder,first.folder);
       const dir=path.join(t.downloads,'绘界采图',first.folder);

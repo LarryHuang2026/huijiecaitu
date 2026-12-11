@@ -30,7 +30,7 @@ const server=http.createServer((req,res)=>{
   if(n==='53') return res.end(style+area(card(4,'Initial')+'<div style="height:1900px"></div>','<button data-testid="load-more">More</button>')+'<script>document.querySelector("button").onclick=({target})=>{document.querySelector("[data-hui-shop-grid]").insertAdjacentHTML("beforeend",'+JSON.stringify(card(5,'Loaded'))+');target.outerHTML='+JSON.stringify(end)+';};</script>');
   if(n==='54') return res.end(style+area(card(6,'Do not leave store'),'<a rel="next" href="'+shop(52)+'&amp;page=2">Wrong shop</a>'));
   if(n==='55') return res.end(style+grid(card(7,'No known end')));
-  if(n==='56'&&page==='2'&&redirect) {res.writeHead(302,{location:'/challenge'}); return res.end();}
+  if(n==='56'&&page==='2'&&redirect) return res.end(style+'<title>Robot Check</title>'+area(card(9,'After pause'),end));
   if(n==='56'&&page==='2') return res.end(style+area(card(9,'After pause'),end));
   if(n==='56') return res.end(style+area(card(8,'Before pause'),'<a rel="next" href="'+shop(56)+'&amp;page=2">Next</a>'));
   if(n==='57') return res.end(style+(loadMissing?area(card(2,'Recovered','/missing.jpg')+card(3,'Tail'),end):grid(card(1,'Head')+card(2,'Recovered','/missing.jpg'))));
@@ -153,13 +153,16 @@ const server=http.createServer((req,res)=>{
 
     redirect=true;
     const guarded=await open(base+shop(56)), guardId=await start(guarded);
-    const guard=await wait(guardId,'遇到验证跳转时暂停',b=>b.flow.state==='paused');
-    assert.equal(guard.flow.shop.page,'first'); assert.equal(guard.flow.shop.turn.to,'page=2'); assert.equal(guard.lastExport,undefined);
+    // A verification wall keeps the batch running: the user solves it in the
+    // tab and the same batch continues, without pausing or re-registering.
+    const guard=await wait(guardId,'验证页只等待不暂停',b=>/验证/.test(b.flow.reason||'')&&b);
+    assert.equal(guard.flow.state,'running');
+    assert.equal(guard.paused,false);
+    assert.equal(guard.lastExport,undefined);
+    await assert.rejects(start(guarded),/运行中的任务/);
     redirect=false;
     await guarded.goto(base+shop(56)+'&page=2');
-    await assert.rejects(start(guarded),/暂停任务/);
-    await h.rpc('LIST_SHOP_RESUME',{id:guardId,tabId:await idFor(guarded)});
-    verify(await wait(guardId,'同一批次恢复并续号',b=>b.lastExport?.count===2),[['1hd-00001','Before pause'],['1hd-00002','After pause']]);
+    verify(await wait(guardId,'验证后自动继续原批次',b=>b.lastExport?.count===2),[['1hd-00001','Before pause'],['1hd-00002','After pause']]);
 
     const virtual=await open(base+shop(57)), virtualId=await start(virtual);
     await wait(virtualId,'已看到未加载的商品',b=>b.flow.shop.coverage?.pending.includes('fixture:2'));

@@ -9,9 +9,16 @@ const card=id=>'<article data-product-id="'+id+'"><h2 data-product-title>Art '+i
 const end='<p data-role="end-of-list">End of store</p>';
 const server=http.createServer((req,res)=>{
   if(req.url==='/art.jpg') {res.setHeader('content-type','image/jpeg'); return res.end(jpg);}
-  const id=new URL(req.url,'http://localhost').searchParams.get('mall_id');
+  const params=new URL(req.url,'http://localhost').searchParams;
+  const id=params.get('mall_id'), dual=id==='94';
   const inner=id==='92', hiddenTail=id==='93';
   res.setHeader('content-type','text/html; charset=utf-8');
+  const dualStyle='<!doctype html><meta charset="utf-8"><style>article{height:130px}img{width:100px;height:80px}</style>';
+  if(dual && params.get('page')==='2') return res.end(dualStyle+'<section><div data-hui-shop-grid>'+card(3)+'</div>'+end+'</section>');
+  if(dual) return res.end(dualStyle+'<section><div id="grid" data-hui-shop-grid>'+card(1)+'</div>'+
+    '<button id="more" disabled>查看更多</button><a rel="next" href="/hui-list?mall_id=94&amp;page=2">Next</a></section>'+
+    '<script>window.presses=0;document.querySelector("#more").onclick=({target})=>{if(++presses===2){'+
+    'document.querySelector("#grid").insertAdjacentHTML("beforeend",'+JSON.stringify(card(2))+');target.remove();}};</script>');
   res.end('<!doctype html><meta charset="utf-8"><style>article{height:130px}img{width:100px;height:80px}'+
     '#grid{min-height:300vh}#more{position:fixed;bottom:20px;left:30px}'+
     '#cover{position:fixed;inset:0;z-index:1}#pane{height:240px;overflow:auto}</style><section>'+
@@ -37,8 +44,8 @@ const server=http.createServer((req,res)=>{
       const tabId=await h.ui.evaluate(async url=>(await chrome.tabs.query({})).find(tab=>tab.url===url).id,url);
       const id=(await h.rpc('LIST_SHOP_START',{tabId})).id;
       const get=async()=>(await h.rpc('GET')).state.batches.find(b=>b.id===id);
-      const wait=(why,check)=>t.wait(async()=>{const b=await get();return check(b)&&b;},why,20000)
-        .catch(async e=>{const b=await get();throw Error(e.message+' '+JSON.stringify({state:b.flow.state,reason:b.flow.reason,scan:b.flow.shop.scan,presses:await p.evaluate(()=>presses)}),{cause:e});});
+      const wait=(why,check,ms=35000)=>t.wait(async()=>{const b=await get();return await check(b)&&b;},why,ms)
+        .catch(async e=>{const b=await get();throw Error(e.message+' '+JSON.stringify({state:b.flow.state,reason:b.flow.reason,scan:b.flow.shop.scan,presses:await p.evaluate(()=>window.presses)}),{cause:e});});
       return {p,tabId,id,wait};
     }
     const main=await open(91);
@@ -67,6 +74,46 @@ const server=http.createServer((req,res)=>{
       assert.match(b.flow.reason,/尚未滚完当前商品区/);
       assert.equal(await item.p.evaluate(()=>presses),0);
     }
-    console.log('通过：网格尾部留白不阻断加载更多；遮挡、独立滚动区或未到最后一张商品时不提前点击；原批次续号、图片与 Excel 对账。');
+    const dual=await open(94);
+    const loading=await dual.wait('Next 并存时等待禁用的查看更多',b=>b.flow.shop.scan?.control==='loading');
+    assert.equal(loading.flow.shop.page,'first');
+    assert.equal(await dual.p.evaluate(()=>presses),0);
+    await dual.p.evaluate(()=>{document.querySelector('#more').disabled=false;});
+    await dual.wait('先点击查看更多',async()=>await dual.p.evaluate(()=>window.presses)===1);
+    assert.equal(new URL(dual.p.url()).searchParams.get('page'),null);
+    await new Promise(r=>setTimeout(r,13000)); // Beyond the usual 12s idle limit, but inside the response grace.
+    assert.equal(await dual.p.evaluate(()=>window.presses),1);
+    assert.equal(new URL(dual.p.url()).searchParams.get('page'),null);
+    const all=await dual.wait('查看更多重试追加商品后才前往下一页',b=>b.lastExport?.count===3);
+    assert.deepEqual(all.entries.map(e=>e.key),['fixture:1','fixture:2','fixture:3']);
+    assert.equal(all.flow.shop.page,'page=2');
+
+    // Delay a real scan RPC after receipt in the worker. Release the approved
+    // action only after the document has timed out and paused its own batch.
+    await h.worker.evaluate(()=>{
+      const actual=shopCommand;
+      shopCommand=(m,sender)=>{
+        if(m.type!=='LIST_SHOP_SCAN' || m.action!=='more' || new URL(m.link).searchParams.get('mall_id')!=='95') return actual(m,sender);
+        return new Promise(resolve=>{globalThis.huiReleaseScan=()=>{
+          shopCommand=actual;
+          resolve({follow:true,action:'more'});
+        };});
+      };
+    });
+    const delayed=await open(95);
+    const saved=await delayed.wait('后台迟迟未确认扫描时，图片保存仍独立进行',b=>b.entries[0]?.status==='done');
+    const paused=await delayed.wait('扫描确认超时后保留原批次',b=>b.flow.state==='paused');
+    assert.match(paused.flow.reason,/超过 10 秒未确认扫描/);
+    assert.equal(paused.flow.shop.reachedEnd,undefined);
+    assert.equal(paused.lastExport,undefined);
+    await h.worker.evaluate(()=>globalThis.huiReleaseScan());
+    await new Promise(r=>setTimeout(r,900));
+    assert.equal(await delayed.p.evaluate(()=>window.presses),0);
+    await h.rpc('LIST_SHOP_RESUME',{id:delayed.id,tabId:delayed.tabId});
+    const recovered=await delayed.wait('确认超时后从原批次恢复',b=>b.lastExport?.count===2);
+    assert.equal(await delayed.p.evaluate(()=>window.presses),1);
+    assert.equal(recovered.folder,saved.folder);
+    assert.equal(recovered.entries[0].downloadId,saved.entries[0].downloadId);
+    console.log('通过：加载更多等待、重试和翻页顺序；后台确认超时保留原批、迟到回复不点击，恢复后图片与 Excel 对账。');
   } finally {await t.close();server.closeAllConnections();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

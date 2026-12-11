@@ -19,6 +19,12 @@
   const endMarker='[data-testid="end-of-list"],[data-role="end-of-list"]';
   const pagination='.s-pagination-strip,[data-testid="pagination"],[data-role="pagination"],nav[aria-label],[role="navigation"][aria-label]';
   const interactive='button,[role="button"],a,input,select,textarea,summary';
+  const lastCard=grid=>{
+    const walker=document.createTreeWalker(grid,NodeFilter.SHOW_ELEMENT);
+    while(walker.lastChild()) { /* reach the last descendant */ }
+    for(let node=walker.currentNode;node&&node!==grid;node=walker.previousNode()) if(node.matches(cards)) return node;
+    return null;
+  };
   function pagerFor(n) {
     const p=n.closest(pagination);
     if(!p || !visible(p) || p.closest(listNoise)) return null;
@@ -131,8 +137,7 @@
       return {kind:'unknown',hint:seen?'unscoped':undefined};
     }
     const busy=n=>n.matches('[aria-busy="true"]');
-    const cardNodes=area.grid.querySelectorAll(cards);
-    const last=cardNodes[cardNodes.length-1];
+    const last=Object.hasOwn(area,'lastCard')?area.lastCard:lastCard(area.grid);
     const nodes=controlNodes(area).filter(n=>scoped(n,area,last));
     const candidates=[], numbered=[];
     const currentByPager=new Map();
@@ -160,9 +165,12 @@
     // or silently choose between conflicting destinations.
     const explicitNext=candidates.find(c=>c.kind==='next');
     if(explicitNext) candidates.push(...numbered.filter(x=>S.route(x.url).page!==S.route(explicitNext.url).page || S.route(x.url).key!==S.route(explicitNext.url).key));
-    else if(!candidates.length) candidates.push(...numbered);
+    else if(candidates.every(loadMore)) candidates.push(...numbered);
     const nextActions=candidates.filter(c=>c.kind==='next');
-    if(nextActions.length===1 && candidates.every(c=>c.kind==='next' || loadMore(c))) return nextActions[0];
+    const moreActions=candidates.filter(loadMore);
+    // Expand the current page first. A busy/stalled expansion must not be
+    // mistaken for permission to jump over it via a valid next-page link.
+    if(nextActions.length===1 && moreActions.length===1 && candidates.length===2) return moreActions[0];
     if(candidates.length>1) return {kind:'unknown',hint:'ambiguous'};
     return candidates[0] || {kind:busy(area.grid)||busy(area.boundary)?'loading':'unknown'};
   }
@@ -170,6 +178,6 @@
     (c.kind==='more' || c.kind==='loading' && (hasMoreLabel(c.node)||c.node.matches(markedMore)));
   globalThis.HuiShopPageControls=Object.freeze({
     visible,disabled,hasMoreLabel,hasNextLabel,markedMore,markedNext,unscopedControls,
-    hit,scrollPorts,scrollPlan,controls,loadMore
+    hit,scrollPorts,scrollPlan,controls,loadMore,lastCard
   });
 })();

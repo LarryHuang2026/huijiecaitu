@@ -71,24 +71,40 @@
     const actual = String(filename || '').replace(/\\/g, '/');
     return actual === relative || actual.endsWith('/' + relative);
   }
-  function resultOf(item, expected) {
+  // Only probe the numbered file in this batch. Reject network shares,
+  // device paths, traversal segments and relative paths.
+  function localImageUrl(filename, directory, number, expected) {
+    if (typeof filename !== 'string' || typeof expected !== 'string' || nameError(number)) return '';
+    const ext = /\.(jpg|png)$/.exec(expected)?.[1];
+    if (!ext || expected !== directory + '/' + number + '.' + ext) return '';
+    const actual = filename.replace(/\\/g, '/');
+    if (!actual.endsWith('/' + expected)) return '';
+    const drive = /^[a-z]:\//i.exec(actual)?.[0];
+    if (!drive && !actual.startsWith('/')) return '';
+    const parts = actual.slice(drive?.length || 1).split('/');
+    if (parts.some(p => !p || p === '.' || p === '..' || /[:\x00-\x1f\x7f]/.test(p))) return '';
+    try { return 'file:///' + (drive || '') + parts.map(encodeURIComponent).join('/'); }
+    catch { return ''; }
+  }
+  function resultOf(item, expected, requireExists = true) {
     if (!item) return null;
     if (item.state === 'interrupted') return { status: 'failed', error: item.error || '下载中断' };
     if (item.state !== 'complete') return null;
     if (!matchesFile(item.filename, expected)) return { status: 'failed', error: '浏览器记录的保存路径或编号与预期不符：' + item.filename };
-    if (item.exists !== true) return { status: 'failed', error: '浏览器未确认文件存在' };
+    if (requireExists && item.exists !== true) return { status: 'failed', error: '浏览器未确认文件存在' };
     return { status: 'done', error: '' };
   }
   function sheetRows(entries) { return entries.filter(x => x.status === 'done').map(x => [x.number, x.title]); }
   function batchProgress(batch) {
     const total = batch.entries.length;
-    let done = 0, failed = 0, processing = 0;
+    let done = 0, failed = 0, unverified = 0, processing = 0;
     for (const { status } of batch.entries) {
       if (status === 'done') done++;
       else if (status === 'failed') failed++;
+      else if (status === 'unverified') unverified++;
       else if (active.has(status)) processing++;
     }
-    const remaining = total - done - failed - processing;
+    const remaining = total - done - failed - unverified - processing;
     const allImages = total > 0 && done === total;
     const exported = batch.lastExport?.unavailable ? 0 : batch.lastExport?.count ?? 0;
     const writing = Boolean(batch.exportRequested || active.has(batch.exportJob?.status));
@@ -100,8 +116,8 @@
     }
     const status = allImages ? (excel === 'none' || excel === 'complete' ? 'complete' : 'imagesComplete')
       : batch.paused && remaining > 0 ? 'paused' : processing > 0 ? 'running'
-        : remaining > 0 ? 'queued' : failed > 0 ? 'failed' : 'queued';
-    return { total, done, failed, processing, remaining, exported, writing, excel, status };
+        : remaining > 0 ? 'queued' : failed > 0 ? 'failed' : unverified > 0 ? 'unverified' : 'queued';
+    return { total, done, failed, unverified, processing, remaining, exported, writing, excel, status };
   }
   function imageExt(b) {
     if (b.length >= 24 && [137,80,78,71,13,10,26,10].every((v,i) => b[i] === v) && b[12] === 73 && b[13] === 72 && b[14] === 68 && b[15] === 82) return 'png';
@@ -133,7 +149,7 @@
     }
     return null;
   }
-  const api = { active, url, pexels, capture, cleanTitle, nameError, validateNames, defaultNumbering, numberRows, matchesFile, resultOf, sheetRows, batchProgress, imageExt, imageDimensions };
+  const api = { active, url, pexels, capture, cleanTitle, nameError, validateNames, defaultNumbering, numberRows, matchesFile, localImageUrl, resultOf, sheetRows, batchProgress, imageExt, imageDimensions };
   if (typeof module !== 'undefined') module.exports = api;
   else root.HuiCore = api;
 })(globalThis);

@@ -2,7 +2,7 @@
   'use strict';
   const C = typeof module === 'undefined' ? root.HuiCore : require('./core');
   const L = typeof module === 'undefined' ? root.HuiList : require('./list-core');
-  const version = 16, maxPages = 100, maxIdle = 12000, maxLoadingIdle = 35000, maxPageTime = 60*60*1000, maxSilence = 90000;
+  const version = 24, maxPages = 100, maxIdle = 12000, maxLoadingIdle = 35000, moreGrace = 30000, maxPageTime = 60*60*1000, maxSilence = 90000;
   function moreLabel(value) {
     const label=String(value||'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
     return /^(?:(?:查看|加载|载入|显示)更多(?:商品|产品)?|(?:查看|載入|檢視|顯示)更多(?:商品|產品)?|(?:view|see|show|load) more(?: (?:products|items))?|(?:afficher|voir|charger) plus(?: (?:de produits|d['’]articles))?)$/.test(label);
@@ -113,11 +113,23 @@
     if((sh.storeId!==undefined && loc.id!==sh.storeId) || (sh.platform!==undefined && loc.kind!==sh.platform)) return null;
     return {loc,url:pageUrl(sh.pageUrl)};
   }
+  function gapPage(flow,page) {
+    const sh=flow?.shop;
+    if(!sh || page===sh.page || !sh.finishedPages?.includes(page) || !sh.gaps?.[page]?.pending?.length) return null;
+    // Legacy checkpoints did not retain the URL. Only the first page is
+    // derivable; a later page may use an opaque offset or a different alias.
+    const link=sh.gaps[page].url || (page==='first'?home(recordedPage(flow)?.url):'');
+    return link ? recordedPage({...flow,shop:{...sh,page,pageUrl:link}}) : null;
+  }
   function checkpoint(value,page,accepted) {
     if(!value || typeof value.key!=='string' || !accepted.includes(value.key)) return null;
     const {key,documentId,offset}=value;
     if(typeof documentId!=='string' || !/^[a-f0-9-]{36}$/.test(documentId) || !Number.isSafeInteger(offset) || Math.abs(offset)>10000) return null;
-    return {page,key,documentId,offset};
+    const saved={page,key,documentId,offset};
+    // Absolute list position lets a reopened page jump back near where it
+    // stopped instead of replaying every product from the top.
+    if(Number.isSafeInteger(value.scrollTop) && value.scrollTop>=0 && value.scrollTop<=100000000) saved.scrollTop=value.scrollTop;
+    return saved;
   }
   function resumePosition(saved,{documentId,visible,ordered,verified,uncertain}) {
     if(!saved) return 'replay';
@@ -128,10 +140,13 @@
     const index=ordered.indexOf(saved.key);
     return index>=0 && ordered.slice(0,index+1).every((key,i)=>key===verified[i]) ? 'seek' : 'replay';
   }
-  function decide({ control, bottom, canScroll=!bottom, moreReady=bottom, rows, unresolved, stable, area, idle, age, pressed, sinceScroll=idle }) {
+  function decide({ control, bottom, canScroll=!bottom, moreReady=bottom, rows, unresolved, stable, area, idle, age, pressed, sinceMore=Infinity, sinceScroll=idle, scrollDelay=400 }) {
     if (age >= maxPageTime) return 'timeout';
+    // A click may leave the old DOM and button in place until the request
+    // returns. Do not scroll away, retry, turn or settle in that window.
+    if (pressed && sinceMore<moreGrace) return 'wait';
     if (stable && area && idle < maxIdle) {
-      if (canScroll) return sinceScroll>=400?'scroll':'wait';
+      if (canScroll) return sinceScroll>=scrollDelay?'scroll':'wait';
       if (idle<1000) return 'wait';
       if (control==='more' && moreReady && !pressed) return 'more';
       if (!bottom) return 'wait';
@@ -234,7 +249,7 @@
         label:choice(n.label,['more','next']),storeDepth:Number.isSafeInteger(n.storeDepth)&&n.storeDepth>=0&&n.storeDepth<=8?n.storeDepth:-1,
         priorButton:n.priorButton===true,disabled:n.disabled===true,hit:n.hit===true}))};
   }
-  const api={version,maxPages,maxLoadingIdle,maxPageTime,maxSilence,route,next,decide,recovery,home,temuAllProducts,resumeSource,pageUrl,recordedPage,checkpoint,resumePosition,scanSummary,moreLabel,nextLabel,numberedNext,outstanding,gapDetails,issueLabels,areaHints,controlHints,probeReport};
+  const api={version,maxPages,maxLoadingIdle,maxPageTime,maxSilence,route,next,decide,recovery,home,temuAllProducts,resumeSource,pageUrl,recordedPage,gapPage,checkpoint,resumePosition,scanSummary,moreLabel,nextLabel,numberedNext,outstanding,gapDetails,issueLabels,areaHints,controlHints,probeReport};
   if (typeof module==='undefined') root.HuiShop=api;
   else module.exports=api;
 })(globalThis);

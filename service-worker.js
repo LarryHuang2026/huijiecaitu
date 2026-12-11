@@ -19,6 +19,7 @@ captureReady.catch(e => console.error('[绘界采图] 无法初始化采集权�
 const captureScriptId='hui-click-capture';
 const captureFiles=['core.js','content.js'];
 const captureStyles=['content.css'];
+const captureMatches=['http://*/*','https://*/*'];
 let captureUpdates=Promise.resolve();
 function syncCaptureScripts({updateTabs=false}={}) {
   const request=captureUpdates.then(async()=>{
@@ -26,15 +27,17 @@ function syncCaptureScripts({updateTabs=false}={}) {
     const registered=await chrome.scripting.getRegisteredContentScripts({ids:[captureScriptId]});
     if(enabled===true && !registered.length) {
       await chrome.scripting.registerContentScripts([{
-        id:captureScriptId,matches:['<all_urls>'],js:captureFiles,css:captureStyles,
+        id:captureScriptId,matches:captureMatches,js:captureFiles,css:captureStyles,
         runAt:'document_start',allFrames:true,persistAcrossSessions:true
       }]);
     } else if(enabled!==true && registered.length) {
       await chrome.scripting.unregisterContentScripts({ids:[captureScriptId]});
+    } else if(enabled===true && (registered[0]?.matches.length!==captureMatches.length || !captureMatches.every(x=>registered[0].matches.includes(x)))) {
+      await chrome.scripting.updateContentScripts([{id:captureScriptId,matches:captureMatches}]);
     }
     if(!updateTabs) return;
     const tabs=await chrome.tabs.query({});
-    await Promise.allSettled(tabs.filter(tab=>tab.id!==undefined).map(async tab=>{
+    await Promise.allSettled(tabs.filter(tab=>tab.id!==undefined && C.url(tab.url)).map(async tab=>{
       const target={tabId:tab.id,allFrames:true};
       if(enabled===true) {
         await Promise.allSettled([
@@ -269,7 +272,7 @@ async function command(m, sender) {
       }
       if (m.type === 'EXPORT') {
         if (b.mode !== 'image_title') throw Error('该批次为只下载图片');
-        if (!b.entries.some(x => x.status === 'done')) throw Error('暂无成功图片');
+        if (!b.entries.some(x => x.status === 'done' || x.status === 'unverified')) throw Error('暂无可核对的图片');
         if (b.exportJob?.pendingSubmission) throw Error('上一份 Excel 提交未确认；为避免重复保存，请查看 Chrome 下载记录');
         if (b.exportJob || b.exportRequested) throw Error('正在导出，请稍候');
         if (b.flow && (b.entries.some(active) || !b.paused && b.entries.some(e=>e.status==='queued'))) throw Error('请等下载收尾后再导出');
@@ -529,45 +532,125 @@ async function prepare(bid, entry, dir) {
     });
   }
 }
+// 'ok' | 'missing' | 'unknown'. Only a completed read may report that the
+// file is gone; a timeout says this export could not check it, which must
+// never be mistaken for a deleted image or a complete workbook would be
+// replaced by a partial one.
+const diskReadMs = 5000;
+async function onDiskImage(url, ext) {
+  if (!url) return 'missing';
+  let reader;
+  try {
+    const response=await fetch(url,{cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(diskReadMs)});
+    if (!response.ok || !response.body) return 'missing';
+    reader=response.body.getReader();
+    // Read only enough of the current file to check JPG/PNG type; do not
+    // decode, buffer full images or send any local file data off-device.
+    const header=new Uint8Array(24);
+    let read=0;
+    const need=ext==='jpg'?4:24;
+    while(read<need) {
+      const {value,done}=await reader.read();
+      if(done) return 'missing';
+      const part=value.subarray(0,need-read);
+      header.set(part,read);
+      read+=part.length;
+    }
+    return C.imageExt(header)===ext ? 'ok' : 'missing';
+  } catch(e) {
+    return e?.name==='TimeoutError' || e?.name==='AbortError' ? 'unknown' : 'missing';
+  }
+  finally { reader?.cancel().catch(()=>{}); }
+}
+async function diskImageState(url, ext) {
+  const first=await onDiskImage(url, ext);
+  if (first!=='unknown') return first;
+  await new Promise(resolve=>setTimeout(resolve,250));
+  return onDiskImage(url, ext);
+}
 async function workbook(b) {
   let file;
   let submitted = false;
   try {
+    if (!await within(chrome.extension.isAllowedFileSchemeAccess(),4000,'查询本地文件访问权限超时')) {
+      throw Error('未能核对磁盘文件：请在 Chrome 扩展管理 → 绘界采图 → 详情，开启「允许访问文件网址」，再重试导出 Excel。图片和旧表未修改。');
+    }
     const validated = [];
     const stale = [];
     const recovered = [];
-    const verifyUntil=Date.now()+120000;
-    for (const entry of b.entries) {
-      if (entry.status !== 'done') continue;
-      if(Date.now()>=verifyUntil) throw Error('核对图片回执超时，图片未修改，可重新导出');
+    const entries=b.entries.filter(entry=>entry.status==='done'||entry.status==='unverified');
+    const checks=new Array(entries.length);
+    const verifyUntil=performance.now()+180000;
+    const checkDeadline=()=>{
+      if(performance.now()>=verifyUntil) throw Error('核对图片文件超时，图片及原表未修改，可重新导出');
+    };
+    // Aggregate in input order; commit nothing if verification aborts.
+    let cursor=0, failure;
+    async function verifyEntry(entry) {
       const item = await search(entry);
-      const check = C.resultOf(item, entry.path);
-      if (check?.status === 'done') {
-        validated.push(entry);
-        if (item.id !== entry.downloadId) recovered.push({ id:entry.id, downloadId:item.id });
-      } else if (!item && (entry.confirmedAt || entry.receipt) && entry.path) {
-        // Browser history can be erased without deleting a file. This entry
-        // already passed the download and path checks when it was saved.
-        validated.push(entry);
-      } else stale.push({ id: entry.id, error: check?.error || '找不到已保存的核对回执；未写入 Excel' });
+      const check = C.resultOf(item, entry.path, false);
+      const receiptMatches=check?.status==='done';
+      const localUrl=receiptMatches ? C.localImageUrl(item.filename,directory(b),entry.number,entry.path) : '';
+      const read=receiptMatches && localUrl ? await diskImageState(localUrl,entry.path.endsWith('.jpg')?'jpg':'png') : 'missing';
+      if (read==='ok') return {valid:true,downloadId:item.id};
+      if (read==='unknown') return {inconclusive:true};
+      {
+        // The saved receipt identifies a Chrome record, not a file on disk.
+        // A failed read can mean an external move, replacement or access
+        // failure. Unless Chrome also confirmed removal, don't re-download.
+        const outcome=receiptMatches && localUrl && item.exists===false ? C.resultOf(item,entry.path)
+          : check?.status==='failed' ? check : {status:'unverified',error:receiptMatches
+          ? '原保存路径的图片已移动、删除或无法读取；未写入 Excel，不会自动重下'
+          : item
+          ? '浏览器未确认此图片下载已完成，未写入 Excel，不会自动重下'
+          : '找不到图片的浏览器下载记录，无法核实文件是否仍在；未写入 Excel，不会自动重下'};
+        return {outcome};
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(6,entries.length)},async()=>{
+      try {
+        while(!failure && cursor<entries.length) {
+          checkDeadline();
+          const i=cursor++;
+          checks[i]=await verifyEntry(entries[i]);
+          checkDeadline();
+        }
+      } catch(e) { failure ||= e; }
+    }));
+    if(failure) throw failure;
+    const inconclusive=checks.filter(x=>x?.inconclusive).length;
+    if(inconclusive) throw Error('有 '+inconclusive+' 张图片本次未能核验（读取超时或磁盘暂时繁忙），条目状态与原表均未改动，请稍后重试导出');
+    for(const [i,entry] of entries.entries()) {
+      const {valid,downloadId,outcome}=checks[i];
+      if(valid) {
+        validated.push(entry.status==='done'?entry:{...entry,status:'done'});
+        if(downloadId!==entry.downloadId || entry.status!=='done') recovered.push({entry,downloadId});
+      } else if(entry.status!==outcome.status || entry.error!==outcome.error) stale.push({entry,outcome});
     }
     if (stale.length || recovered.length) await transaction(s => {
       const batch = s.editBatch(findBatch(s,b.id));
       const entries = new Map(batch.entries.map((entry,i) => [entry.id,i]));
-      for (const {id,downloadId} of recovered) {
-        const i=entries.get(id), entry=batch.entries[i];
-        if (entry?.status === 'done') s.editEntry(batch,i).downloadId = downloadId;
+      const unchanged=(current,old)=>current?.status===old.status && current.downloadId===old.downloadId && current.receipt===old.receipt && current.path===old.path;
+      for (const {entry,downloadId} of recovered) {
+        const i=entries.get(entry.id);
+        if (!unchanged(batch.entries[i],entry)) continue;
+        const current=s.editEntry(batch,i);
+        current.downloadId=downloadId; current.status='done'; delete current.error;
       }
-      for (const { id,error } of stale) {
-        const i=entries.get(id);
-        if (batch.entries[i]?.status !== 'done') continue;
-        const entry=s.editEntry(batch,i);
-        entry.status = 'failed'; entry.error = error; entry.updatedAt = Date.now(); batch.exportDirty=true; log(s,error,batch,entry.number);
+      for (const {entry,outcome} of stale) {
+        const i=entries.get(entry.id);
+        if (!unchanged(batch.entries[i],entry)) continue;
+        const current=s.editEntry(batch,i);
+        Object.assign(current,outcome,{updatedAt:Date.now()});
+        // This export already excludes these rows. If it fails, keep the
+        // previous workbook marked out of date without changing its file.
+        batch.exportDirty=true;
+        log(s,outcome.error,batch,current.number);
       }
       return changed();
     });
     const rows = C.sheetRows(validated);
-    if (!rows.length) throw Error('没有通过下载记录核对的图片');
+    if (!rows.length) throw Error('没有通过下载记录核对的图片，或原路径文件无法读取；未生成新表。');
     const partial = validated.length !== b.entries.length;
     const path = directory(b) + '/' + (b.flow?.shop ? '图片标题' : (partial ? '图片标题-部分' : '图片标题') + (b.exportJob.attempt > 1 ? '-' + b.exportJob.attempt : '')) + '.xlsx';
     file = await downloadBlob('WORKBOOK', { rows }, 22000, 'Excel 处理器');

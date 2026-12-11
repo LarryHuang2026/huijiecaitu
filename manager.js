@@ -11,7 +11,7 @@ const batchCards = new Map();
 const busyActions = new Set();
 const recordedShopTabs = new Map();
 const pageSize = 48;
-const labels = { queued:'待下载', preparing:'校验图片', submitting:'提交下载', downloading:'下载中', done:'成功', failed:'失败', collected:'已收录' };
+const labels = { queued:'待下载', preparing:'校验图片', submitting:'提交下载', downloading:'下载中', done:'成功', failed:'失败', unverified:'无法核实', collected:'已收录' };
 const sourceParam = new URLSearchParams(location.search).get('source');
 const sourceTab = sourceParam !== null && /^\d+$/.test(sourceParam) ? Number(sourceParam) : null;
 function el(tag, value) {
@@ -123,15 +123,22 @@ function batchStatus(p) {
     case 'complete': return ['全部完成','success'];
     case 'imagesComplete': if(p.excel==='unconfirmed') return ['图片已完成 · Excel 提交未确认','warning']; return [p.excel === 'error' ? '图片已完成 · Excel 导出失败' : '图片已完成 · 等待完整 Excel', p.excel === 'error' ? 'error' : 'warning'];
     case 'failed': return ['本轮结束 · 有失败待重试','error'];
+    case 'unverified': return ['本轮结束 · 有图片无法核实','warning'];
     case 'paused': return [p.processing ? '已暂停派发 · 在途图片继续' : '已暂停 · 仍有图片待下载','warning'];
     case 'running': return ['下载处理中','info'];
     default: return ['等待下载','info'];
   }
 }
+function waitingLabel(reason = '') {
+  if(/验证|限制访问/.test(reason)) return '等待完成人机验证 · 完成后自动继续（图片仍在下载）';
+  if(/没有响应/.test(reason)) return '来源页没有响应 · 会自动重试（图片仍在下载）';
+  if(/冻结|挂起/.test(reason)) return '来源页已挂起 · 切回后自动恢复（图片仍在下载）';
+  return '来源页暂不可见 · 切回该标签自动继续（图片仍在下载）';
+}
 function listJobStatus(b, p) {
   const f = b.flow, collecting = f.kind === 'collect';
   if (f.state === 'paused') return ['已暂停','warning'];
-  if (f.shop && f.state === 'running') return ['整店扫描中 · 自动翻页','info'];
+  if (f.shop && f.state === 'running') return [f.waiting ? waitingLabel(f.reason) : '整店扫描中 · 自动翻页','info'];
   if (f.shop && !f.shop.reachedEnd && !p.processing && !p.writing) return ['已停止 · 未确认末页','warning'];
   if (f.state === 'running') return [p.processing || !collecting && p.remaining ? '继续收录 · 正在下载' : '等待翻页或加载更多','info'];
   if (collecting) return ['收藏结束 · 未下载','info'];
@@ -143,15 +150,19 @@ function noSavedImages(b, p) {
   return b.flow?.state === 'stopped' && !p.done && !p.processing && !p.writing && (b.paused || !p.remaining);
 }
 function emptyResult(b, p) {
-  return '本批没有图片保存成功' + (b.mode === 'image_title' ? '，因此没有生成标题 Excel。' : '。')
+  return (p.unverified ? '本批暂时没有可核实的成功图片' : '本批没有图片保存成功')
+    + (b.mode === 'image_title' ? (p.unverified ? '，未生成新的标题 Excel。' : '，因此没有生成标题 Excel。') : '。')
     + (b.reviewRequired ? '原批次可保存明细供核对。' : p.remaining ? '可选择「补下剩余图片」；如有失败，先查看失败原因。' : p.failed ? '请展开「各图片状态」查看失败原因。' : '');
 }
 function retryNotice(b) {
   const r = b.retry;
   if (!r) return '';
   return '第 ' + r.round + ' 次重试：' + r.count + ' 个失败项已重新排队'
-    + ' · 本次成功 ' + r.done + ' · 处理中 ' + r.processing + ' · 待下载 ' + r.remaining + ' · 仍失败 ' + r.failed;
+    + ' · 本次成功 ' + r.done + ' · 处理中 ' + r.processing + ' · 待下载 ' + r.remaining + ' · 仍失败 ' + r.failed
+    + (r.unverified ? ' · 无法核实 ' + r.unverified : '');
 }
+const progressScores=p=>'处理中 ' + p.processing + ' · 待下载 ' + p.remaining + ' · 失败 ' + p.failed
+  + (p.unverified ? ' · 无法核实 ' + p.unverified : '');
 async function retryBatch(id) {
   const { retry } = await rpc('RETRY', { id });
   if (Number.isSafeInteger(retry?.count) && retry.count > 0) {
@@ -176,14 +187,14 @@ function batchCard(b, details) {
   heading.append(title, badge);
   const label = el('p',collecting ? '已收录 ' + p.total + ' 个商品' : '成功保存 ' + p.done + ' / ' + p.total + ' 张'); label.className = 'progress-label';
   const progress = el('progress'); progress.max = p.total || 1; progress.value = p.done; progress.setAttribute('aria-label','成功保存的图片'); progress.setAttribute('aria-valuetext',label.textContent);
-  const scores = el('p', '处理中 ' + p.processing + ' · 待下载 ' + p.remaining + ' · 失败 ' + p.failed); scores.className = 'scores';
+  const scores = el('p',progressScores(p)); scores.className = 'scores';
   batch.append(heading, label);
   if (f) {
     batch.append(el('p','已收录 ' + p.total + ' 个商品 · ' + f.seen + ' 个已识别分页地址 · 缺标题 ' + f.missing));
-    if (f.reason && (open || b.paused && !b.retry)) batch.append(el('p',f.reason));
+  if (f.reason && (open || f.waiting || b.paused && !b.retry)) batch.append(el('p',f.reason));
     if (f.shop) {
       const sh=f.shop;
-      batch.append(el('p','店铺 ID：'+sh.storeId+' · 已遍历分页 '+sh.finishedPages+' · '+(sh.reachedEnd?'已确认列表末页':sh.opening && f.state==='running'?'正在打开'+(sh.page==='first'?'全部商品首页':'原分页'):sh.landmarkEnd?'发现末页标记，仍有缺项':'尚未确认列表末页')));
+      batch.append(el('p','店铺 ID：'+sh.storeId+' · 已遍历分页 '+sh.finishedPages+' · '+(sh.repair?'正在补扫历史分页（不自动翻页或结算）':sh.reachedEnd?'已确认列表末页':sh.opening && f.state==='running'?'正在打开'+(sh.page==='first'?'全部商品首页':'原分页'):sh.landmarkEnd?'发现末页标记，仍有缺项':'尚未确认列表末页')));
       const page=sh.page==='first'?'第一页':sh.page;
       batch.append(el('p','记录位置：'+page+(sh.anchorNumber?' · 商品 '+sh.anchorNumber:'')+(sh.highestNumber?' · 已保存最大编号 '+sh.highestNumber:'')));
       const {diagnostic,gaps,gapSample}=sh;
@@ -194,11 +205,18 @@ function batchCard(b, details) {
         if(gaps.count>20) detail.append(el('p','更多记录见「保存批次明细」。'));
         batch.append(detail);
       }
+      for(const {page:target,count} of sh.repairPages) {
+        const button=action('补扫 '+(target==='first'?'第一页':target)+'（'+count+' 项）',()=>rpc('LIST_SHOP_REPAIR',{id:b.id,page:target}),b.reviewRequired,b.id);
+        button.dataset.key='repair-page';
+        batch.append(button);
+      }
+      if(f.state==='paused' && sh.unlocatedPages) batch.append(el('p',sh.unlocatedPages+' 个历史分页没有可核对的地址，不能自动补扫；缺项仍保留。'));
     }
     else if (f.state === 'running') batch.append(el('p','最近扫描：' + (f.lastRecognized ?? 0) + ' 个符合条件的商品（含已入队项）。快速翻页可能漏收，建议等图片加载后再翻页。'));
   }
   if (b.reviewRequired && !f) batch.append(el('p',b.storageError || '旧版包含未核验的商品，请重新预览并新建批次。'));
   if (!collecting) batch.append(progress,scores);
+  if (p.unverified) batch.append(el('p','无法核实的图片不计入成功项或新的 Excel，也不会重复下载。请到原保存目录查看文件。'));
   const unconfirmed=b.unconfirmed;
   if(unconfirmed) batch.append(el('p',unconfirmed+' 张图片提交未确认，暂不重复下载；请查看 Chrome 下载记录。'));
   if(b.browserPending) {
@@ -215,7 +233,7 @@ function batchCard(b, details) {
   }
   const excel = el('div'); excel.className = 'excel';
   const empty = !collecting && noSavedImages(b, p);
-  excel.append(el('strong','Excel：' + (b.mode === 'image_title' && open ? (f.shop?'到达可确认的末页或手动结算后导出成功项':'停止并结算后导出成功项') : b.mode === 'image_title' && empty ? '未生成（0 张保存成功）' : excelLabels[p.excel])));
+  excel.append(el('strong','Excel：' + (b.mode === 'image_title' && open ? (f.shop?'到达可确认的末页或手动结算后导出成功项':'停止并结算后导出成功项') : b.mode === 'image_title' && empty ? (p.unverified?'未生成新表（0 张可核实）':'未生成（0 张保存成功）') : excelLabels[p.excel])));
   if (empty) excel.append(el('p',emptyResult(b,p)));
   if (b.lastExport) excel.append(el('p', (b.lastExport.unavailable?'原保存路径：':'最近一次保存 ' + p.exported + ' / ' + p.total + ' 条：') + b.lastExport.path));
   if(b.lastExport?.historyMissing) excel.append(el('p','浏览器下载历史已不可用。上次保存结果仍保留，当前文件请在原保存路径查看。'));
@@ -266,7 +284,9 @@ function batchCard(b, details) {
       button.dataset.key = 'retry'; bar.append(button);
       if (f && p.writing) bar.append(el('small','Excel 保存完成后可重试图片。'));
     }
-    if (p.excel !== 'none' && p.excel !== 'complete' && p.excel !== 'unconfirmed' && p.done && (!f || excelError || !b.lastExport)) add('export',p.excel==='error'?'重试导出 Excel':'导出成功项 Excel','EXPORT',p.writing || (f ? !excelError || Boolean(p.processing) || !b.paused && Boolean(p.remaining) : p.done === p.total && p.excel !== 'error'));
+    if (b.mode==='image_title' && p.unverified && p.excel!=='unconfirmed') add('export','重新核对并导出 Excel','EXPORT',p.writing || Boolean(f && (p.processing || !b.paused && p.remaining)));
+    else if (p.excel==='complete') add('export','重新核对并导出 Excel','EXPORT');
+    else if (p.excel !== 'none' && p.excel !== 'complete' && p.excel !== 'unconfirmed' && p.done && (!f || excelError || !b.lastExport)) add('export',p.excel==='error'?'重试导出 Excel':'导出成功项 Excel','EXPORT',p.writing || (f ? !excelError || Boolean(p.processing) || !b.paused && Boolean(p.remaining) : p.done === p.total && p.excel !== 'error'));
   }
   if (bar.childElementCount) batch.append(bar);
   batch.append(details);
@@ -442,9 +462,9 @@ function drawListJob() {
   const [status,tone]=listJobStatus(b,p);
   setText('list-job-status',status); $('list-job-status').dataset.tone=tone;
   setText('list-job-count','已收录 '+p.total+' · '+(collecting?'仅收藏，不下载':'已保存 '+p.done+' 张'));
-  setText('list-job-scores',collecting?'':'处理中 '+p.processing+' · 待下载 '+p.remaining+' · 失败 '+p.failed);
+  setText('list-job-scores',collecting?'':progressScores(p));
   setText('list-job-note',runningList ? '此标签已有连续任务。请在批次详情中管理原任务。'
-    : b.retry ? retryNotice(b) : !collecting && noSavedImages(b,p) ? emptyResult(b,p) : b.paused ? b.flow.reason || '' : '');
+    : b.retry ? retryNotice(b) : !collecting && noSavedImages(b,p) ? emptyResult(b,p) : b.paused || b.flow?.waiting ? b.flow.reason || '' : '');
   setText('list-job-folder',collecting?'':'批次：'+b.folder);
   $('list-job-details').href='#batch-'+b.id;
 }

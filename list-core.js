@@ -5,15 +5,29 @@
   const amazon = /^(?:[a-z0-9-]+\.)?amazon\.(com|ca)$/i;
   const temu = /^(?:[a-z0-9-]+\.)?temu\.com$/i;
   const revision = 1;
-  const snapshotVersion = 3;
+  const snapshotVersion = 6;
   const limit = 5000;
   const pageKeys = new Set(['page','pagenumber','page_no','page_num','page_index','pageno','offset','start']);
-  const temuAccessMessage='Temu 限制访问，请从原店铺重新打开「全部商品」';
+  const temuAccessMessage='Temu 要求验证或限制访问，请在该标签完成验证后继续';
+  const accessGateMessage='页面要求人机验证或限制访问，请在该标签完成验证后继续';
+  // Every gate page the tab can land on while a batch runs. These are wait
+  // states: the user finishes the check and the page returns by itself.
+  const temuGate=/(?:^|\/)(?:bgn_no_access|bgn_verification|login)\.html\/?$|(?:^|\/)errors\/validateCaptcha\/?$|(?:^|\/)checkpoint(?:\/|$)/i;
+  const amazonGate=/(?:^|\/)checkpoint(?:\/|$)|(?:^|\/)errors\/validateCaptcha\/?$/i;
   function temuAccessDenied(link) {
     const safe=C.url(link);
     if(!safe) return false;
     const u=new URL(safe);
-    return u.protocol==='https:' && temu.test(u.hostname) && /(?:^|\/)bgn_no_access\.html\/?$/i.test(u.pathname);
+    return u.protocol==='https:' && temu.test(u.hostname) && temuGate.test(u.pathname);
+  }
+  function accessGate(link) {
+    const safe=C.url(link);
+    if(!safe) return false;
+    const u=new URL(safe);
+    if(u.protocol!=='https:') return false;
+    if(temu.test(u.hostname)) return temuGate.test(u.pathname);
+    if(amazon.test(u.hostname)) return amazonGate.test(u.pathname);
+    return false;
   }
   function route(link) {
     const safe = C.url(link);
@@ -64,7 +78,10 @@
     const safe=C.url(link);
     if(!safe) return '';
     const u=new URL(safe);
-    return temu.test(u.hostname) && /\/mall\.html$/i.test(u.pathname) ? u.searchParams.get('mall_id') || '' : '';
+    if(!temu.test(u.hostname) || product(safe,'temu')) return '';
+    // Temu may serve the storefront from a rewritten path; the store id still
+    // identifies it. Product pages are excluded: their mall_id is a referrer.
+    return u.searchParams.get('mall_id') || '';
   }
   const assetNoise = /(?:^|[^a-z0-9])(?:logo|avatar|banner|icon|sprite|placeholder|skeleton|spacer|transparent|blank|loader|loading|pixel|swatch|badge|advertisement|sponsored)(?:[^a-z0-9]|$)/i;
   function asset(value, kind, base) {
@@ -90,26 +107,42 @@
     return u.href;
   }
   function legacyProduct(row) { return row?.productRevision !== revision && /^(?:amazon:[A-Z0-9]{10}|(?:temu|fixture):\d+)$/i.test(row?.key || ''); }
-  function* rowSteps(inputs, link) {
+  function* productSteps(inputs, link, cache) {
     const loc = route(link);
-    if (!loc || !Array.isArray(inputs)) return [];
-    const unique = new Map();
+    if (!loc || !Array.isArray(inputs)) return;
+    const unique = new Set();
+    const origin=new URL(link).origin;
     const mall=loc.kind==='temu' ? temuMallId(link) : '';
     for (const input of inputs.slice(0, limit)) {
       yield;
-      const id = product(input?.pageUrl, loc.kind);
-      if (!id || input.productRevision !== revision || new URL(input.pageUrl).origin !== new URL(link).origin) continue;
-      if (mall && temuSellerEvidence(input.pageUrl,mall)==='conflict') continue;
-      const preview = asset(input.preview,loc.kind,link);
-      if (!preview) continue;
-      const candidates = (Array.isArray(input.candidates) ? input.candidates.slice(0,24) : []).map(x=>asset(x,loc.kind,link)).filter(Boolean);
-      const row = C.capture({...input,preview,candidates,titleSource:'商品标题'}, link);
-      if (!row) continue;
-      const key = loc.kind + ':' + id;
-      const prev = unique.get(key);
-      if (!prev) unique.set(key, { ...row, key, productRevision:revision, listKind:loc.kind });
+      if(!input || typeof input!=='object') continue;
+      let row=cache?.get(input);
+      if(row===undefined) {
+        row=checkedProduct(input,loc.kind,link,origin,mall);
+        cache?.set(input,row);
+      }
+      if(!row || unique.has(row.key)) continue;
+      unique.add(row.key);
+      yield {row,input};
     }
-    return [...unique.values()];
+  }
+  function checkedProduct(input,kind,link,origin,mall) {
+    const id=product(input.pageUrl,kind);
+    if(!id || input.productRevision!==revision || new URL(input.pageUrl).origin!==origin) return null;
+    if(mall && temuSellerEvidence(input.pageUrl,mall)==='conflict') return null;
+    const preview=asset(input.preview,kind,link);
+    if(!preview) return null;
+    const candidates=(Array.isArray(input.candidates)?input.candidates.slice(0,24):[]).map(x=>asset(x,kind,link)).filter(Boolean);
+    const row=C.capture({...input,preview,candidates,titleSource:'商品标题'},link);
+    return row?{...row,key:kind+':'+id,productRevision:revision,listKind:kind}:null;
+  }
+  function* rowSteps(inputs,link) {
+    const rows=[];
+    for(const item of productSteps(inputs,link)) {
+      if(item) rows.push(item.row);
+      yield;
+    }
+    return rows;
   }
   function rows(inputs, link) {
     const steps=rowSteps(inputs,link);
@@ -133,7 +166,7 @@
     }
     return C.numberRows(entries, { ...b.flow.rules, start: b.flow.rules.start + b.entries.length });
   }
-  const api = { route, product, temuSellerEvidence, temuMallId, temuAccessDenied, temuAccessMessage, asset, temuOriginal, assetNoise, revision, snapshotVersion, limit, legacyProduct, rows, rowSteps, options, intake };
+  const api = { route, product, temuSellerEvidence, temuMallId, temuAccessDenied, accessGate, temuAccessMessage, accessGateMessage, asset, temuOriginal, assetNoise, revision, snapshotVersion, limit, legacyProduct, rows, rowSteps, productSteps, options, intake };
   if (typeof module !== 'undefined') module.exports = api;
   else root.HuiList = api;
 })(globalThis);
