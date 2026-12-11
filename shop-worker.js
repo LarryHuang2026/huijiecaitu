@@ -1,10 +1,8 @@
 'use strict';
 const S=HuiShop;
 const executionWaitMs=8000;
-// A frozen renderer is not a lost one. A tab may stay frozen (Chrome memory
-// saver, device sleep) far longer than the scan watchdog; after this long the
-// batch is treated as interrupted instead of waiting forever.
-const maxFreeze=20*60*1000;
+// A frozen renderer or verification page may recover at any time. Keep the
+// batch and already queued downloads alive while the original page is present.
 const waitingForShop='正在等待确认原店铺商品区；已收录的图片仍可继续下载';
 const waitingForVisibility='原店铺页面暂不可见（已切到其他标签或被窗口遮挡）；恢复显示后自动继续扫描';
 const waitingForVerify='页面要求人机验证或限制访问；请在该标签完成验证，回到店铺后自动继续，已收录图片仍在下载';
@@ -407,6 +405,7 @@ async function resumeShopTab(flow,m) {
   const candidates=tabs.filter(matches);
   if(candidates.length===1) return candidates[0];
   if(candidates.length>1) throw Error('有多个标签符合本批的原店铺，请从要继续的店铺标签重新打开批量管理');
+  if(m.openMissing===true && S.recordedPage(flow) && ![preferred,original].some(t=>L.accessGate(t?.url))) return null;
   throw Error(resumeShopError(flow,[...tabs,preferred,original],[preferred,original]));
 }
 const openingRecordedPages=new Map();
@@ -433,6 +432,50 @@ function openRecordedShopPage(id) {
     return {tabId:(tab||await shopTabCall(chrome.tabs.create({url:saved.url,active:true}))).id};
   })().finally(()=>openingRecordedPages.delete(id));
   openingRecordedPages.set(id,work);
+  return work;
+}
+const resumingRecordedPages=new Map();
+function resumeRecordedShopPage(id,flow) {
+  if(resumingRecordedPages.has(id)) return resumingRecordedPages.get(id);
+  const work=(async()=>{
+    const saved=S.recordedPage(flow);
+    if(!saved) throw Error('本批没有可用的分页链接，请手动打开原分页后继续');
+    const {tabId}=await openRecordedShopPage(id);
+    const tab=await getShopTab(tabId);
+    const job=await transaction(s=>{
+      let b=findBatch(s,id);
+      const f=b?.flow, target=S.recordedPage(f);
+      if(f?.state!=='paused' || !f.shop || f.shop.epoch!==flow.shop.epoch || target?.url!==saved.url || b.reviewRequired || f.revision!==L.revision) throw Error('批次已变化，请刷新后重试');
+      if(b.entries.length>=L.limit) throw Error('已达 5000 个商品上限，请结算已收录项');
+      const pending=tab?.pendingUrl && C.url(tab.pendingUrl)===saved.url;
+      const loc=S.route(tab?.url);
+      const ready=loc?.scope===saved.loc.scope && loc.page===saved.loc.page && !tab.pendingUrl;
+      const verification=L.accessGate(tab?.url);
+      if(!tab || tab.discarded || tab.frozen || flowAt(s,tabId) || !(pending || ready || verification)) throw Error('记录分页尚未打开或已发生跳转，请核对后继续');
+      b=s.editBatch(b);
+      const sh=b.flow.shop;
+      delete sh.returnWindow; delete sh.returnCount; delete sh.turn; delete sh.opening; delete sh.refresh; delete sh.reconnectTried;
+      Object.assign(b.flow,{tabId,tabSession,state:'running',reason:verification?waitingForVerify:pending?'正在打开记录分页':'正在恢复原批次'});
+      Object.assign(sh,{epoch:crypto.randomUUID(),pageUrl:saved.url,version:S.version,lastSignal:Date.now()});
+      b.paused=false;
+      if(pending || verification) sh.opening={epoch:sh.epoch,url:saved.url};
+      log(s,'打开记录分页并继续整店任务',b);
+      return changed(shopJob(b));
+    });
+    const after=await getShopTab(tabId).catch(()=>undefined);
+    const ready=await transaction(s=>{
+      const b=flowAt(s,tabId);
+      if(b?.id!==id || b.flow.shop?.epoch!==job.epoch || after===undefined) return result(false);
+      const advance=recoverShopTurn(s,b,after,false);
+      const current=findBatch(s,id);
+      const value=Boolean(current && watching(current) && current.flow.shop?.epoch===job.epoch && !current.flow.shop.opening);
+      return advance.changed?changed(value):result(value);
+    });
+    if(ready) await wakeShop(tabId,job);
+    kick();
+    return {id,tabId};
+  })().finally(()=>resumingRecordedPages.delete(id));
+  resumingRecordedPages.set(id,work);
   return work;
 }
 const startingRepairs=new Map();
@@ -541,16 +584,12 @@ async function wakeShop(tabId,job,documentId) {
       waitForShopTab(s,b,waitingForVerify,'页面要求验证；等待完成验证后继续，已收录图片仍会下载');
       return changed(true);
     }
-    if(tab.discarded || tab.frozen || /超时/.test(reason)) {
+    if(tab?.discarded || tab?.frozen || /超时/.test(reason)) {
       // A busy or frozen renderer is not a failed batch. Wait for the page to
-      // answer and let the watchdog retry; bound it so it cannot wait forever.
+      // answer and let the watchdog retry without discarding the checkpoint.
       b=s.editBatch(b);
       const sh=b.flow.shop, now=Date.now();
-      b.flow.wakeRetries=(b.flow.wakeRetries||0)+1;
-      if(b.flow.wakeRetries>3 || now-(b.flow.waitingSince||now)>maxFreeze) {
-        suspendFlow(s,b,'启动扫描失败：'+reason);
-        return changed(false);
-      }
+      b.flow.wakeRetries=Math.min((b.flow.wakeRetries||0)+1,3);
       b.flow.waitingSince ||= now;
       b.flow.reason='来源页暂时没有响应（'+reason+'）；等待后自动重试，已收录图片继续下载';
       sh.lastSignal=now;
@@ -616,6 +655,7 @@ async function shopCommand(m,sender) {
     const batch=resume?await transaction(s=>result(findBatch(s,m.id)?.flow)):null;
     if(resume && (!batch?.shop || batch.state!=='paused')) throw Error('整店任务未暂停或已结算');
     const tab=resume?await resumeShopTab(batch,m):await getShopTab(m.tabId);
+    if(resume && !tab) return resumeRecordedShopPage(m.id,batch);
     if(!tab) throw Error('来源标签已关闭，请先打开目标店铺的全部商品列表');
     if(!shopTabStable(tab)) throw Error('来源标签正在切换页面，请等页面加载后再试');
     const tabId=tab.id;
@@ -693,15 +733,18 @@ async function shopCommand(m,sender) {
   if(m.type!=='LIST_SHOP_SCAN') throw Error('未知整店操作');
   const tabId=sender.tab.id;
   if(m.action==='ack-timeout' && m.version===S.version) {
-    // The content loop has already stopped. Do not require an additional
-    // Chrome tab query just to mark its own current, still-bound job paused.
-    await transaction(s=>{
-      const b=flowAt(s,tabId), sh=b?.flow.shop;
+    const retry=await transaction(s=>{
+      let b=flowAt(s,tabId), sh=b?.flow.shop;
       if(!sh || b.id!==m.id || sh.epoch!==m.epoch || sh.turn || sh.opening ||
-         !shopLocation(b,sender.url) || !shopLocation(b,m.link)) return result();
-      suspendFlow(s,b,'后台超过 10 秒未确认扫描；已保留原批次，请从原列表继续');
-      return changed();
+         !shopLocation(b,sender.url) || !shopLocation(b,m.link)) return result(false);
+      b=s.editBatch(b); sh=b.flow.shop;
+      waitForShopTab(s,b,'后台暂未确认扫描，正在等待自动重连','后台确认超时；保留原批次并自动重连');
+      sh.reconnectTried=false;
+      sh.lastSignal=Date.now()-S.maxSilence-1;
+      shopHeartbeats.delete(b.id);
+      return changed(true);
     });
+    if(retry) expireShops().catch(e=>report(e,'整店自动重连'));
     kick();
     return {follow:false};
   }
@@ -897,10 +940,6 @@ function shopSilenceReason(b,tab) {
 function waitForShopTab(s,b,reason=waitingForVisibility,note='来源页已冻结或挂起；等待恢复后从原断点继续，已收录图片仍会下载') {
   const sh=b.flow.shop, now=Date.now();
   if(!b.flow.waitingSince) b.flow.waitingSince=now;
-  if(now-b.flow.waitingSince>maxFreeze) {
-    suspendFlow(s,b,sourceSuspended);
-    return;
-  }
   sh.lastSignal=now;
   if(b.flow.reason!==reason) {
     b.flow.reason=reason;
@@ -969,6 +1008,13 @@ async function expireShops() {
           dirty=true;
           continue;
         }
+        if(tab && !tab.discarded && !tab.frozen && shopTabStable(tab) && tab.status==='complete' && shopLocation(b,tab.url)) {
+          b=s.editBatch(b);
+          waitForShopTab(s,b,'原店铺暂未响应，等待自动重连','原店铺暂未响应；保留原批次并继续重连');
+          b.flow.shop.reconnectTried=false;
+          dirty=true;
+          continue;
+        }
         suspendFlow(s,b,shopSilenceReason(b,tab));
       }
       dirty=true;
@@ -1018,11 +1064,7 @@ async function reconnectShop(tab,job,requestedAt) {
         // queued images finish and a refreshed page can reattach by itself.
         b=s.editBatch(b);
         const sh=b.flow.shop, now=Date.now();
-        b.flow.wakeRetries=(b.flow.wakeRetries||0)+1;
-        if(b.flow.wakeRetries>3 || now-(b.flow.waitingSince||now)>maxFreeze) {
-          suspendFlow(s,b,'自动重连未成功：'+e.message);
-          return changed(true);
-        }
+        b.flow.wakeRetries=Math.min((b.flow.wakeRetries||0)+1,3);
         b.flow.waitingSince ||= now;
         b.flow.reason='来源页没有响应（'+e.message+'）；可刷新该店铺页，恢复后会自动继续';
         sh.lastSignal=now;

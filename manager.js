@@ -268,7 +268,7 @@ function batchCard(b, details) {
           recordedShopTabs.delete(b.id);
           return value;
         }
-        return rpc('LIST_SHOP_RESUME',{id:b.id,preferredTabId:sourceTab});
+        return rpc('LIST_SHOP_RESUME',{id:b.id,preferredTabId:sourceTab,openMissing:true});
       }, false, b.id);
       button.dataset.key='resume'; bar.append(button);
     }

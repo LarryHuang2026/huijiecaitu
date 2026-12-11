@@ -9,6 +9,7 @@ const home='/hui-list?mall_id=75', later=home+'&page=2';
 const card=n=>'<article data-product-id="'+n+'"><h2 data-product-title>Art '+n+'</h2><a href="/hui-product?id='+n+'" data-role="product-image"><img src="/art.jpg"></a></article>';
 const grid='[data-hui-shop-grid]';
 const direct=process.argv.includes('--recorded');
+const oneClick=process.argv.includes('--one-click');
 let restored=false,redirect=false;
 const server=http.createServer((req,res)=>{
   if(req.url==='/art.jpg') {res.setHeader('content-type','image/jpeg');return res.end(jpg);}
@@ -42,7 +43,24 @@ const server=http.createServer((req,res)=>{
     assert.equal(paused.flow.shop.pageUrl,base+later);
     assert.equal(paused.flow.shop.checkpoint.key,'fixture:10');
     let again;
-    if(direct) {
+    if(oneClick) {
+      await h.ui.goto(h.ext+'/manager.html#batch-'+id);
+      const batch=h.ui.locator('#batch-'+id);
+      await batch.getByText(/已保存最大编号 1hd-00011/).waitFor();
+      redirect=true;
+      let opening=h.context.waitForEvent('page');
+      await batch.getByRole('button',{name:'从原列表继续'}).click();
+      const wrong=await opening;
+      await wrong.waitForURL(base+'/hui-list?mall_id=76');
+      const rejected=await wait('跨店跳转不继续原批次',b=>b.flow.state==='paused' && b.flow.shop.epoch!==paused.flow.shop.epoch);
+      assert.equal(rejected.entries.length,11);
+      await wrong.close();
+      redirect=false;restored=true;
+      opening=h.context.waitForEvent('page');
+      await batch.getByRole('button',{name:'从原列表继续'}).click();
+      again=await opening;
+      await again.waitForURL(base+later);
+    } else if(direct) {
       await h.ui.goto(h.ext+'/manager.html#batch-'+id);
       const batch=h.ui.locator('#batch-'+id);
       await batch.getByText(/已保存最大编号 1hd-00011/).waitFor();
@@ -81,7 +99,7 @@ const server=http.createServer((req,res)=>{
     }
     const batch=h.ui.locator('#batch-'+id);
     await batch.getByText(/已保存最大编号 1hd-00011/).waitFor();
-    await batch.getByRole('button',{name:'从原列表继续'}).click();
+    if(!oneClick) await batch.getByRole('button',{name:'从原列表继续'}).click();
     await again.waitForURL(base+later);
     const finished=await wait('新标签恢复分页、跳回记录位置并结算',b=>b.lastExport?.count===13);
     const trace=await again.evaluate(()=>window.scrollTrace);
@@ -94,6 +112,6 @@ const server=http.createServer((req,res)=>{
     for(const e of finished.entries) assert.deepEqual(fs.readFileSync(path.join(dir,e.number+'.jpg')),jpg);
     const xml=Buffer.from(unzipSync(fs.readFileSync(path.join(dir,'图片标题.xlsx')))['xl/worksheets/sheet1.xml']).toString();
     assert.match(xml,/r="A14"[^>]*><is><t[^>]*>1hd-00013<.*r="B14"[^>]*><is><t[^>]*>Art 13</);
-    console.log('通过：同标签保留滚动位置；'+(direct?'直接打开记录分页、复用标签、拒绝跨店重定向后从原商品断点继续':'关闭重开后从首页自动返回原分页及商品断点')+'；原下载去重、原目录续号、Excel 对账。');
+    console.log('通过：同标签保留滚动位置；'+(oneClick?'一键打开记录分页并恢复，跨店跳转不继续':direct?'直接打开记录分页、复用标签、拒绝跨店重定向后从原商品断点继续':'关闭重开后从首页自动返回原分页及商品断点')+'；原下载去重、原目录续号、Excel 对账。');
   } finally {await t.close();server.closeAllConnections();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

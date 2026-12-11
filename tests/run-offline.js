@@ -7,7 +7,7 @@ const unit=fs.readdirSync(__dirname).filter(f=>f.endsWith('.test.js')).map(f=>pa
 const browser=[
   ['membership-browser'],
   ['batch-browser'],['submission-browser'],['popup-browser'],['list-browser'],['large-list-browser'],['manager-pagination-browser'],
-  ['shop-browser'],['shop-resume-browser'],['shop-resume-browser','--recorded'],['shop-visibility-browser'],
+  ['shop-browser'],['shop-resume-browser'],['shop-resume-browser','--recorded'],['shop-resume-browser','--one-click'],['shop-visibility-browser'],
   ['shop-navigation-accounting-browser'],['workbook-disk-browser'],['workbook-timeout-browser'],['shop-frozen-browser'],['shop-wake-timeout-browser'],
   ['shop-refresh-browser'],['shop-recovery-browser'],['shop-more-gate-browser'],
   ['shop-reconnect-browser'],['shop-reconnect-browser','--legacy'],['shop-reconnect-browser','--message-loss'],

@@ -76,7 +76,7 @@ const server=http.createServer(async(req,res)=>{
     const waiting=await get();
     assert.equal(waiting.flow.state,'running','冻结不应把任务标记为暂停');
     assert.equal(waiting.paused,false,'冻结不应停派已入队图片');
-    assert.ok(waiting.flow.waitingSince>0,'应记录等待起点，供冻结上限判断');
+    assert.ok(waiting.flow.waitingSince>0,'应记录等待起点');
     assert.match(waiting.flow.reason,/暂不可见/);
     const view=await h.ui.evaluate(async id=>{
       const r=await chrome.runtime.sendMessage({type:'MANAGER_STATE'});
@@ -84,6 +84,18 @@ const server=http.createServer(async(req,res)=>{
     },id);
     assert.equal(view,true,'界面应显示来源页等待状态');
     console.log('step: frozen keeps running');
+
+    await h.worker.evaluate(async id=>{
+      await transaction(s=>{
+        const b=s.editBatch(findBatch(s,id));
+        b.flow.waitingSince=Date.now()-21*60*1000;
+        b.flow.shop.lastSignal=Date.now()-HuiShop.maxSilence-1000;
+        shopHeartbeats.delete(id);
+        return changed();
+      });
+      await expireShops();
+    },id);
+    assert.equal((await get()).flow.state,'running','来源页冻结超过 20 分钟仍应等待恢复');
 
     const drained=await t.wait(async()=>{const b=await get();return b?.entries.every(e=>e.status==='done') && b;},'冻结期间排队的 6 张继续下载');
     assert.equal(drained.flow.state,'running');
