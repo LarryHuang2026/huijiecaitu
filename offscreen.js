@@ -7,6 +7,50 @@ const DECODE_SAMPLE_WIDTH = 1024;
 const blobs = new Map();
 let decoder, decodeQueue=Promise.resolve();
 const decodeError=()=>Error('图片解码等待超时，可重试');
+// Read the declared size from the container so an oversized WebP or AVIF is
+// rejected before a full bitmap is allocated.
+function webpSize(bytes) {
+  if (bytes.length < 30) return null;
+  const tag = String.fromCharCode(bytes[12],bytes[13],bytes[14],bytes[15]);
+  if (tag === 'VP8X') {
+    const width = 1 + (bytes[24] | bytes[25] << 8 | bytes[26] << 16);
+    const height = 1 + (bytes[27] | bytes[28] << 8 | bytes[29] << 16);
+    return [width,height];
+  }
+  if (tag === 'VP8L') {
+    if (bytes[20] !== 0x2f || bytes.length < 25) return null;
+    const width = 1 + (bytes[21] | (bytes[22] & 0x3f) << 8);
+    const height = 1 + (((bytes[22] & 0xc0) >> 6) | bytes[23] << 2 | (bytes[24] & 0x0f) << 10);
+    return [width,height];
+  }
+  if (tag === 'VP8 ') {
+    const limit = Math.min(bytes.length - 6, 4096);
+    for (let i = 20; i < limit; i++) {
+      if (bytes[i] === 0x9d && bytes[i+1] === 0x01 && bytes[i+2] === 0x2a) {
+        const width = (bytes[i+3] | bytes[i+4] << 8) & 0x3fff;
+        const height = (bytes[i+5] | bytes[i+6] << 8) & 0x3fff;
+        return width && height ? [width,height] : null;
+      }
+    }
+  }
+  return null;
+}
+function avifSize(bytes) {
+  const limit = Math.min(bytes.length - 15, 65536);
+  for (let i = 4; i < limit; i++) {
+    if (bytes[i] === 0x69 && bytes[i+1] === 0x73 && bytes[i+2] === 0x70 && bytes[i+3] === 0x65) {
+      // ispe is a fixed 20-byte box with zero version and flags. Anything else
+      // is image data that happens to spell the same four letters.
+      const boxSize = (bytes[i-4] << 24 | bytes[i-3] << 16 | bytes[i-2] << 8 | bytes[i-1]) >>> 0;
+      if (boxSize !== 20 || bytes[i+4] || bytes[i+5] || bytes[i+6] || bytes[i+7]) continue;
+      const width = (bytes[i+8] << 24 | bytes[i+9] << 16 | bytes[i+10] << 8 | bytes[i+11]) >>> 0;
+      const height = (bytes[i+12] << 24 | bytes[i+13] << 16 | bytes[i+14] << 8 | bytes[i+15]) >>> 0;
+      if (width && height) return [width,height];
+    }
+  }
+  return null;
+}
+const oversize = '图片超出解码安全上限（单边 16384 像素或总计 4000 万像素）';
 function decode(raw,deadline,resizeWidth) {
   const remaining=deadline-Date.now();
   if(remaining<=0) throw decodeError();
@@ -152,6 +196,47 @@ async function fetchImage(url,deadline,sourceOrigin) {
     current=next;
   }
 }
+function convertInWorker(blob,bestArea,declared,deadline) {
+  const remaining=deadline ? deadline-Date.now() : 20000;
+  if(deadline && remaining<=0) return Promise.reject(Error('图片处理超时，可重试'));
+  const wait=Math.max(1000,Math.min(20000,remaining));
+  const worker=new Worker('convert-worker.js');
+  return new Promise((resolve,reject)=>{
+    let settled=false;
+    const finish=(fn,value)=>{
+      if(settled) return;
+      settled=true;
+      clearTimeout(timer);
+      worker.onmessage=worker.onerror=worker.onmessageerror=null;
+      // A decoding bitmap cannot be cancelled from this thread. Terminating
+      // the worker is what guarantees the next image does not decode beside it.
+      worker.terminate();
+      fn(value);
+    };
+    const timer=setTimeout(()=>finish(reject,Error('WebP/AVIF 转换超时，可重试')),wait);
+    worker.onmessage=({data})=>{
+      if(data?.error) return finish(reject,Error(data.error));
+      if(data?.skipped) return finish(resolve,null);
+      if(!data?.blob || !data.width || !data.height) return finish(reject,Error('图片转换进程未返回结果'));
+      finish(resolve,{ blob:data.blob, width:data.width, height:data.height, ext:'png' });
+    };
+    worker.onerror=worker.onmessageerror=()=>finish(reject,Error('图片转换进程异常，可重试'));
+    try {
+      worker.postMessage({blob,bestArea,declared,maxEdge:MAX_EDGE,maxPixels:MAX_PIXELS,
+        oversize,checksum:'解码尺寸与文件头不一致'});
+    } catch(e) { finish(reject,e); }
+  });
+}
+function webpToPng(blob,bestArea=0,declared=null,deadline=0) {
+  if(declared && (declared.some(x=>x>MAX_EDGE) || declared[0]*declared[1]>MAX_PIXELS)) return Promise.reject(Error(oversize));
+  if(declared && declared[0]*declared[1]<=bestArea) return Promise.resolve(null);
+  // Conversion shares the decoder queue so only one full-size bitmap exists at
+  // a time; the worker is terminated on success or timeout, so a late job can
+  // never overlap the next one.
+  const task=decodeQueue.then(()=>convertInWorker(blob,bestArea,declared,deadline));
+  decodeQueue=task.then(()=>{},()=>{});
+  return task;
+}
 async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceOrigin) {
   const response=await fetchImage(url,fetchDeadline,sourceOrigin);
   const error = !response.ok ? 'HTTP ' + response.status
@@ -162,7 +247,7 @@ async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceO
   const reader = response.body.getReader();
   const parts=[];
   const headerLimit=1048576;
-  let size=0, checked=0, dimensions, ext;
+  let size=0, checked=0, dimensions, ext, declared=null, opaque=false;
   try {
     while(true) {
       const {value,done}=await reader.read();
@@ -170,12 +255,26 @@ async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceO
       size+=value.length;
       if(size>MAX_BYTES) throw Error('文件超过 50 MB');
       parts.push(value);
-      if(dimensions || size<24 || size<checked) continue;
+      if(opaque || dimensions || size<24 || size<checked) continue;
 
       const limit=Math.min(size,headerLimit);
       const header=new Uint8Array(await new Blob(parts).slice(0,limit).arrayBuffer());
       ext=HuiCore.imageExt(header);
-      if(!ext) throw Error('实际内容不是 JPG 或 PNG');
+      if(!ext) throw Error('实际内容不是支持的图片格式（JPG/PNG/WebP/AVIF）');
+      if(ext==='webp' || ext==='avif') {
+        if(!declared && !opaque) {
+          const parsed=(ext==='webp' ? webpSize : avifSize)(header);
+          if(parsed) {
+            if(parsed.some(x=>x>MAX_EDGE) || parsed[0]*parsed[1]>MAX_PIXELS) throw Error(oversize);
+            if(parsed[0]*parsed[1]<=bestArea) return null;
+            declared=parsed;
+            opaque=true;
+          } else if(limit>=headerLimit || size>=65536) {
+            opaque=true;
+          }
+        }
+        continue;
+      }
       dimensions=HuiCore.imageDimensions(header,ext);
       if(!dimensions || !dimensions[0] || !dimensions[1]) {
         dimensions=null;
@@ -183,9 +282,7 @@ async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceO
         checked=Math.min(headerLimit,limit*2);
         continue;
       }
-      if(dimensions.some(x=>x>MAX_EDGE) || dimensions[0]*dimensions[1]>MAX_PIXELS) {
-        throw Error('图片超出解码安全上限（单边 16384 像素或总计 4000 万像素）');
-      }
+      if(dimensions.some(x=>x>MAX_EDGE) || dimensions[0]*dimensions[1]>MAX_PIXELS) throw Error(oversize);
       if(dimensions[0]*dimensions[1]<=bestArea) return null;
     }
   } finally {reader.cancel().catch(()=>{});}
@@ -194,18 +291,23 @@ async function readImage(url, fetchDeadline, decodeDeadline, bestArea=0, sourceO
   if(!dimensions) {
     const header=new Uint8Array(await raw.slice(0,headerLimit).arrayBuffer());
     ext=HuiCore.imageExt(header);
+    if(ext==='webp' || ext==='avif') {
+      if(!declared && !opaque) declared=(ext==='webp' ? webpSize : avifSize)(header);
+      const converted=await webpToPng(raw,bestArea,declared,decodeDeadline);
+      if(!converted) return null;
+      return converted;
+    }
     dimensions=HuiCore.imageDimensions(header,ext);
     if(!dimensions?.every(Boolean)) throw Error('无法核实 JPG / PNG 的像素尺寸');
-    if(dimensions.some(x=>x>MAX_EDGE) || dimensions[0]*dimensions[1]>MAX_PIXELS) {
-      throw Error('图片超出解码安全上限（单边 16384 像素或总计 4000 万像素）');
-    }
+    if(dimensions.some(x=>x>MAX_EDGE) || dimensions[0]*dimensions[1]>MAX_PIXELS) throw Error(oversize);
     if(dimensions[0]*dimensions[1]<=bestArea) return null;
   }
   const [width,height]=await verifiedImageSize(raw,decodeDeadline,dimensions,ext);
   return { blob: new Blob([raw], { type: ext === 'jpg' ? 'image/jpeg' : 'image/png' }), width, height, ext };
 }
-async function bestImage(entry) {
-  const deadline = Date.now() + 24000;
+async function bestImage(entry, deadlineMs=24000) {
+  const budget=Math.max(3000,Math.min(24000,Number(deadlineMs)||24000));
+  const deadline = Date.now() + budget;
   const errors = [];
   if (entry.pexelsOriginal) {
     try {
@@ -215,7 +317,7 @@ async function bestImage(entry) {
     } catch (e) { errors.push('原图：' + e.message); }
   }
   let best;
-  const alternatives = entry.candidates.filter(x => x !== entry.pexelsOriginal);
+  const alternatives = (Array.isArray(entry.candidates) ? entry.candidates : []).filter(x => x !== entry.pexelsOriginal);
   // Only retain the current best payload and one candidate per image job.
   // Reserve time for later candidates instead of letting a single slow URL use the entire budget.
   for (let i=0; i<alternatives.length && Date.now()<deadline; i++) {
@@ -235,7 +337,7 @@ chrome.runtime.onMessage.addListener((msg, sender, send) => {
   if (msg?.target !== 'offscreen' || sender.id !== chrome.runtime.id || sender.tab || sender.url !== chrome.runtime.getURL('service-worker.js')) return;
   (async () => {
     if (msg.op === 'RELEASE') { release(msg.url); return {}; }
-    if (msg.op === 'IMAGE') return bestImage(msg.entry);
+    if (msg.op === 'IMAGE') return bestImage(msg.entry,msg.deadlineMs);
     if (msg.op === 'WORKBOOK') return { url: hold(new Blob([HuiWorkbook.build(msg.rows, fflate.zipSync)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })) };
     if (msg.op === 'DETAILS') return { url:hold(new Blob([JSON.stringify(msg.payload,null,2)],{type:'application/json'})) };
     throw Error('不支持的操作');

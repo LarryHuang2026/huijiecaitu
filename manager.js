@@ -30,7 +30,8 @@ async function rpc(type, payload = {}) {
   if (!r?.ok) throw Error(r?.error || '后台没有响应，请重载扩展');
   return r;
 }
-const report = e => tell(e.message, true);
+const memberIssue = message => /会员|授权|登录|上限|尚未配置|已过期|离线/.test(message || '');
+const report = e => tell(memberIssue(e.message) ? e.message + '（请到插件弹窗的会员栏登录 / 开通；整店下载 99 元 / 年）' : e.message, true);
 const probeDialog=$('shop-probe'), probeOutput=$('shop-probe-output'), probeStatus=$('shop-probe-status');
 async function showShopProbe(id) {
   const {probe}=await rpc('LIST_SHOP_PROBE',{id,preferredTabId:sourceTab});
@@ -113,7 +114,7 @@ function drawItems() {
   $('count').textContent = '· ' + state.items.length + ' 张';
   $('collection-tools').hidden = !state.items.length;
   $('collection-empty').hidden = state.items.length > 0;
-  $('collection-empty').textContent = '还没有收藏。开启「点图收藏」，回到网页点选你想保留的图片。';
+  $('collection-empty').textContent = '还没有历史收藏。当前点击图片会直接下载；这里只显示旧版收藏记录。';
   drawSelection(items);
 }
 const excelLabels = { none:'不生成（只下载图片）', complete:'完整 Excel 已保存', writing:'正在生成或保存…',

@@ -605,7 +605,10 @@ async function wakeShop(tabId,job,documentId) {
 }
 async function shopCommand(m,sender) {
   if(m.type==='LIST_SHOP_OPEN_RECORDED') return openRecordedShopPage(m.id);
-  if(m.type==='LIST_SHOP_REPAIR') return repairShopPage(m.id,m.page);
+  if(m.type==='LIST_SHOP_REPAIR') {
+    await HuiMembership.requireFeature('shop_download');
+    return repairShopPage(m.id,m.page);
+  }
   if(m.type==='LIST_SHOP_ATTACH') {
     if(m.version!==S.version) return {job:null};
     const tab=await getShopTab(sender.tab.id);
@@ -651,6 +654,7 @@ async function shopCommand(m,sender) {
     return {probe:S.probeReport(loc,probe,flow.shop)};
   }
   if(m.type==='LIST_SHOP_START'||m.type==='LIST_SHOP_RESUME') {
+    await HuiMembership.requireFeature('shop_download');
     const resume=m.type==='LIST_SHOP_RESUME';
     const batch=resume?await transaction(s=>result(findBatch(s,m.id)?.flow)):null;
     if(resume && (!batch?.shop || batch.state!=='paused')) throw Error('整店任务未暂停或已结算');
@@ -672,7 +676,8 @@ async function shopCommand(m,sender) {
         await shopTabCall(chrome.windows.update(tab.windowId,focus)).catch(()=>null);
       }
     }
-    const source=C.url(tab?.url), home=S.home(source);
+    const supplied=S.home(m.home||'');
+    const source=C.url(tab?.url), home=(S.route(supplied)?.kind==='temu' && S.route(supplied)?.first ? supplied : '') || S.home(source);
     const opening=resume?S.resumeSource(batch,source).opening:home && !S.route(source)?.first ? home : '';
     if(m.link && C.url(m.link)!==source) throw Error('来源页已切换，请重新开始');
     const snap=opening?{loc:S.route(opening),link:source,rows:[]}:await shopSnapshot(tab,{resume});

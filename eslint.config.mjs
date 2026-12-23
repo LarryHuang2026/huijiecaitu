@@ -18,7 +18,7 @@ export default [
   },
   {
     files: ['license.js','membership-client.js','member-ui.js','membership-config.js'],
-    languageOptions: {globals: {chrome:'readonly',HuiLicense:'readonly',qrcode:'readonly',crypto:'readonly',fetch:'readonly',URL:'readonly',AbortSignal:'readonly',TextDecoder:'readonly',TextEncoder:'readonly',Buffer:'readonly',atob:'readonly',module:'readonly',document:'readonly',window:'readonly',navigator:'readonly',location:'readonly',setTimeout:'readonly',clearTimeout:'readonly'}},
+    languageOptions: {globals: {chrome:'readonly',HuiLicense:'readonly',HuiMembershipConfig:'readonly',qrcode:'readonly',crypto:'readonly',fetch:'readonly',URL:'readonly',AbortSignal:'readonly',TextDecoder:'readonly',TextEncoder:'readonly',Buffer:'readonly',atob:'readonly',module:'readonly',document:'readonly',window:'readonly',navigator:'readonly',location:'readonly',setTimeout:'readonly',clearTimeout:'readonly'}},
     rules: {'no-undef':'error','no-unused-vars':'error'}
   }
 ];

@@ -22,6 +22,7 @@
     finally {button.disabled=false;}
   };
   function describe(s) {
+    if(typeof HuiMembershipConfig==='undefined' || !HuiMembershipConfig.apiOrigin) return '会员服务尚未配置，请联系管理员';
     if(s.status==='signed_out') return '登录后可购买或兑换整店下载会员';
     if(s.status==='device_management') return '设备已达上限，请先解绑旧设备';
     if(s.status==='unavailable') return s.reason || '无法连接授权服务，请稍后重试';

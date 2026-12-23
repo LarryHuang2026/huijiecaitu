@@ -187,7 +187,7 @@ function layout() {
     const narrow=await h.context.newPage();
     await narrow.setViewportSize({width:280,height:240});
     await narrow.goto(h.ext+'/popup.html');
-    await narrow.getByRole('switch',{name:'点图收藏'}).focus();
+    await narrow.getByRole('switch',{name:'点击下载'}).focus();
     await narrow.keyboard.press('Space');
     await narrow.getByText('已开启',{exact:true}).waitFor();
     assert.equal((await narrow.evaluate(layout)).noHorizontalOverflow,true);

@@ -583,9 +583,48 @@
     if(revision!==wakeRevision) return run?.id===job.id && run.epoch===job.epoch;
     return wake(job);
   }
+
+  // A product page is not a storefront URL, so the popup cannot derive the
+  // shop's first page from location.href alone. Temu renders the product's
+  // store link in the page; return that mall.html first page instead of
+  // making the user leave the product page and find it by hand.
+  function locateShopHome() {
+    const normalize=href=>{
+      const home=S.home(href);
+      const loc=S.route(home);
+      return loc?.kind==='temu' && loc.first ? home : '';
+    };
+    const anchors=[...document.querySelectorAll('a[href]')];
+    const ranked=[];
+    for(const a of anchors){
+      const raw=a.getAttribute('href')||'';
+      if(!/mall\.html|mall_id=/i.test(raw)) continue;
+      const home=normalize(a.href);
+      if(!home) continue;
+      const text=(a.innerText||a.getAttribute('aria-label')||'').trim();
+      const near=a.closest('header,[class*="header"],[class*="seller"],[class*="store"],[class*="shop"]');
+      ranked.push({home,score:(/店铺|进店|store|seller|brand/i.test(text)?5:0)+(near?3:0)+(a.querySelector('img')?1:0)});
+    }
+    if(ranked.length) return ranked.sort((a,b)=>b.score-a.score)[0].home;
+    for(const node of document.querySelectorAll('[data-mall-id],[data-mallid],[data-store-id]')){
+      const id=node.getAttribute('data-mall-id')||node.getAttribute('data-mallid')||node.getAttribute('data-store-id')||'';
+      if(/^\d{1,24}$/.test(id)){
+        const home=normalize(location.origin+'/mall.html?mall_id='+id);
+        if(home) return home;
+      }
+    }
+    const html=document.documentElement.innerHTML;
+    const found=html.match(/["']?mall_?id["']?\s*[:=]\s*["']?(\d{6,24})/i);
+    if(found){
+      const home=normalize(location.origin+'/mall.html?mall_id='+found[1]);
+      if(home) return home;
+    }
+    return '';
+  }
   const onMessage=(m,sender,reply)=>{
     if(sender.id!==chrome.runtime.id || sender.tab) return;
     if(m?.type==='SHOP_PING') {reply(ping());return;}
+    if(m?.type==='LOCATE_SHOP') {reply({ok:true,home:locateShopHome()});return;}
     if(m?.type==='SHOP_CHECK') {
       check().then(reply);
       return true;

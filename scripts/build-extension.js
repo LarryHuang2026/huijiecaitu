@@ -12,7 +12,7 @@ const files=[
   'core.js','list-core.js','list-products.js','list-content.js','list-worker.js',
   'shop-core.js','shop-page-controls.js','shop-content.js','shop-worker.js',
   'content.js','content.css','service-worker.js','state-store.js','workbook.js',
-  'offscreen.html','offscreen.js','bitmap-worker.js',
+  'offscreen.html','offscreen.js','bitmap-worker.js','convert-worker.js',
   'license.js','membership-client.js','member-ui.js',
   'vendor/fflate.js','vendor/fflate.LICENSE','vendor/qrcode/qrcode.js','vendor/qrcode/LICENSE'
 ];

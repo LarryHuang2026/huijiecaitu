@@ -160,8 +160,14 @@
     return {
       command:(type,input)=>locked(()=>operation(type,input)),
       requireFeature:name=>locked(async()=>{
-        const state=await statusInternal();
-        if(!['active','offline'].includes(state.status)) throw Error(state.status==='unavailable'?'无法连接授权服务，请稍后重试':'请登录并开通会员后使用整店下载');
+        if(!config.apiOrigin) throw Error('会员服务尚未配置，暂不能使用整店下载');
+        const state=await statusInternal(), base='无法连接授权服务，请稍后重试';
+        if(!['active','offline'].includes(state.status)) {
+          if(state.status==='unavailable') throw Error(base+(state.reason && state.reason!==base?'（'+state.reason+'）':''));
+          if(state.status==='signed_out') throw Error('请登录后开通会员再使用整店下载');
+          if(state.status==='device_management') throw Error('设备已达上限，请先解绑旧设备后使用整店下载');
+          throw Error('请登录并开通会员后使用整店下载');
+        }
         const session=await getSession(), saved=await storage.get([LICENSE,CLOCK]);
         return HuiLicense.requireFeature(name,saved[LICENSE],{keys:config.publicKeys,userId:session.userId,
           deviceId:await device(),sessionHash:await hash(session.token),now:now(),lastSeen:saved[CLOCK]||0});

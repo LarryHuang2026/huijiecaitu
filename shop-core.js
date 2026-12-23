@@ -2,7 +2,7 @@
   'use strict';
   const C = typeof module === 'undefined' ? root.HuiCore : require('./core');
   const L = typeof module === 'undefined' ? root.HuiList : require('./list-core');
-  const version = 24, maxPages = 100, maxIdle = 12000, maxLoadingIdle = 35000, moreGrace = 30000, maxPageTime = 60*60*1000, maxSilence = 90000;
+  const version = 25, maxPages = 100, maxIdle = 12000, maxLoadingIdle = 35000, moreGrace = 30000, maxPageTime = 60*60*1000, maxSilence = 90000;
   function moreLabel(value) {
     const label=String(value||'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
     return /^(?:(?:查看|加载|载入|显示)更多(?:商品|产品)?|(?:查看|載入|檢視|顯示)更多(?:商品|產品)?|(?:view|see|show|load) more(?: (?:products|items))?|(?:afficher|voir|charger) plus(?: (?:de produits|d['’]articles))?)$/.test(label);

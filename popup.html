@@ -11,8 +11,8 @@
   <header class="brand"><span class="brand-mark" aria-hidden="true">绘</span><h1>绘界采图</h1></header>
   <main class="popup-body" tabindex="0" aria-label="插件操作">
     <label class="capture-control" for="enabled">
-      <span class="capture-copy"><span class="capture-heading"><strong>点图收藏</strong><span id="enabled-state" class="switch-state" role="status">读取中…</span></span><span id="capture-hint">点图只收藏，不跳页、不下载</span></span>
-      <span class="switch"><input id="enabled" type="checkbox" role="switch" aria-label="点图收藏" aria-describedby="capture-hint" disabled><span class="switch-track" aria-hidden="true"></span></span>
+      <span class="capture-copy"><span class="capture-heading"><strong>点击下载</strong><span id="enabled-state" class="switch-state" role="status">读取中…</span></span><span id="capture-hint">点击图片直接下载，不跳页、不收藏</span></span>
+      <span class="switch"><input id="enabled" type="checkbox" role="switch" aria-label="点击下载" aria-describedby="capture-hint" disabled><span class="switch-track" aria-hidden="true"></span></span>
     </label>
     <label class="download-ui-setting" title="启用后，本扩展下载期间会暂时隐藏当前 Chrome 配置的下载界面">
       <input id="quiet-downloads" type="checkbox" disabled> 批量下载时隐藏下载气泡
@@ -74,14 +74,15 @@
     </div>
 
     <section class="popup-entry popup-collection" aria-labelledby="collection-title">
-      <div><h2 id="collection-title">收藏夹</h2><p id="count" role="status">读取中…</p></div>
+      <div><h2 id="collection-title">历史收藏</h2><p id="count" role="status">读取中…</p></div>
       <a class="button" href="manager.html#collection" target="_blank" rel="noopener">批量管理</a>
     </section>
   </main>
   <footer class="popup-footer">
     <a id="download-progress" href="manager.html#queue" target="_blank" rel="noopener">下载进度</a>
     <a href="manager.html#diagnostics" target="_blank" rel="noopener">诊断日志</a>
+    <span id="version" class="popup-version"></span>
   </footer>
-  <script src="core.js"></script><script src="list-core.js"></script><script src="shop-core.js"></script><script src="capture-ui.js"></script><script src="vendor/qrcode/qrcode.js"></script><script src="member-ui.js"></script><script src="popup.js"></script>
+  <script src="core.js"></script><script src="list-core.js"></script><script src="shop-core.js"></script><script src="capture-ui.js"></script><script src="vendor/qrcode/qrcode.js"></script><script src="membership-config.js"></script><script src="member-ui.js"></script><script src="popup.js"></script>
 </body>
 </html>

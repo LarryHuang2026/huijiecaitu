@@ -10,7 +10,7 @@
 .popup .brand {
   flex: none;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   background: var(--paper);
   border-bottom: 1px solid var(--line);
 }
@@ -21,14 +21,14 @@
   min-height: 0;
   overflow-y: auto;
   overflow-wrap: anywhere;
-  padding: 8px 12px;
+  padding: 6px 12px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .popup-body > * { flex: none; }
 .popup-body:focus-visible { outline-offset: -2px; }
-.popup .capture-control { padding: 8px 10px; gap: 8px; }
+.popup .capture-control { padding: 6px 10px; gap: 8px; }
 .popup .capture-control:focus-within { outline-offset: 2px; }
 .popup .capture-copy { gap: 2px; }
 .popup .capture-copy strong { font-size: 15px; }
@@ -46,14 +46,14 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 6.25rem);
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 5px 10px;
 }
 .popup-entry + .popup-entry { border-top: 1px solid var(--line); }
 .popup-entry p, .popup-job p { margin-top: 2px; }
 .popup #count { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
 .popup button, .popup .button { min-height: 34px; padding: 4px 7px; font-size: 13px; text-align: center; }
 .popup button:disabled { opacity: 1; color: var(--muted); background: var(--wash); border-color: var(--line); }
-.popup-job { padding: 7px 10px; background: #ecf6f3; border-color: #bedbd3; }
+.popup-job { padding: 6px 10px; background: #ecf6f3; border-color: #bedbd3; }
 .popup-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
 .popup .popup-error { padding: 7px 10px; color: var(--danger); background: #fbe7e9; border-color: #dcabb0; }
 .popup-footer {
@@ -71,6 +71,7 @@
   border-top: 1px solid var(--line);
 }
 .popup-footer a { display: inline-flex; align-items: center; min-height: 27px; font-size: 12px; font-weight: 650; }
+.popup-version { margin-left: auto; color: var(--muted); font-size: 11px; }
 
 .download-ui-setting { display:flex; align-items:center; gap:6px; font-size:.85rem; }
 

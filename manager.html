@@ -5,18 +5,18 @@
 <header class="workspace-header">
   <div class="header-inner">
     <div class="brand"><span class="brand-mark" aria-hidden="true">绘</span><div><h1>绘界采图</h1><p>批量管理</p></div></div>
-    <nav aria-label="工作区"><a href="#collection">收藏夹</a><a href="#queue">下载进度</a><a href="#diagnostics">诊断</a></nav>
+    <nav aria-label="工作区"><a href="#collection">历史收藏</a><a href="#queue">下载进度</a><a href="#diagnostics">诊断</a></nav>
   </div>
 </header>
 <main class="workspace">
   <div class="hero">
-    <div><p class="eyebrow">图片工作台</p><h2>整店直下，或挑图后下载</h2><p>图片与 Excel 按编号对应；收藏夹用于下载前选图和核对标题。</p></div>
+    <div><p class="eyebrow">图片工作台</p><h2>整店直下，或从历史记录继续</h2><p>当前点击图片会直接下载；历史收藏和批次记录仍可在这里管理。</p></div>
     <div class="hero-control">
-      <label class="capture-control" for="enabled"><span class="capture-copy"><strong>点图收藏</strong><span id="enabled-state" class="switch-state" role="status">读取中…</span></span><span class="switch"><input type="checkbox" id="enabled" role="switch" aria-label="点图收藏" aria-describedby="capture-hint" disabled><span class="switch-track" aria-hidden="true"></span></span></label>
-      <p class="capture-hint" id="capture-hint">关掉收藏不会暂停已开始的下载。</p>
+      <label class="capture-control" for="enabled"><span class="capture-copy"><strong>点击下载</strong><span id="enabled-state" class="switch-state" role="status">读取中…</span></span><span class="switch"><input type="checkbox" id="enabled" role="switch" aria-label="点击下载" aria-describedby="capture-hint" disabled><span class="switch-track" aria-hidden="true"></span></span></label>
+      <p class="capture-hint" id="capture-hint">开启后网页点图直接下载；关闭不会暂停已开始的下载。</p>
     </div>
   </div>
-  <ol class="workflow" aria-label="操作流程"><li><span>01</span><div><strong>网页点图</strong><small>只收藏，不下载</small></div></li><li><span>02</span><div><strong>编号与核对</strong><small>先确定文件名和标题</small></div></li><li><span>03</span><div><strong>批量下载</strong><small>按批次核对交付状态</small></div></li></ol>
+  <ol class="workflow" aria-label="操作流程"><li><span>01</span><div><strong>网页点图</strong><small>直接下载原图</small></div></li><li><span>02</span><div><strong>历史与批次</strong><small>查看旧记录和整店任务</small></div></li><li><span>03</span><div><strong>下载进度</strong><small>核对交付状态</small></div></li></ol>
 
   <section class="panel" id="list-setup" aria-labelledby="list-setup-title">
     <header class="panel-heading"><h2 id="list-setup-title">商品主图 · 整店与连续翻页</h2><p id="list-source" role="status">请先打开 Temu 或 Amazon 的商品列表，从「预览本页 / 设置连续任务」打开这里。</p></header>
@@ -49,7 +49,7 @@
   </section>
 
   <section class="panel" id="collection" aria-labelledby="collection-title">
-    <header class="panel-heading"><div><h2 id="collection-title">收藏夹 <span class="count" id="count"></span></h2><p>这些是已收藏的图片，不代表已经下载。请确认你有权使用素材。</p></div></header>
+    <header class="panel-heading"><div><h2 id="collection-title">历史收藏 <span class="count" id="count"></span></h2><p>这些是旧版点图记录，不代表已经下载；当前点击图片会直接下载。请确认你有权使用素材。</p></div></header>
     <div id="collection-empty" class="empty">正在读取收藏夹…</div>
     <div id="collection-tools" hidden>
       <div class="setup">

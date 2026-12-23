@@ -1,6 +1,7 @@
 'use strict';
 importScripts('core.js','list-core.js','shop-core.js','state-store.js','manager-view.js','license.js','membership-config.js','membership-client.js');
 const membership=HuiMembership.createClient({storage:chrome.storage.local,config:HuiMembershipConfig});
+globalThis.HuiMembership=membership;
 const C = HuiCore;
 const NEW_ROOT = '绘界采图';
 const directory = b => b.root + '/' + b.folder;
@@ -14,22 +15,33 @@ const live = new Set();
 const captureReady = (async () => {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-})();
-captureReady.catch(e => console.error('[绘界采图] 无法初始化采集权限', e));
+})().catch(e => {
+  // An unavailable optional init API must not disable every message handler.
+  console.error('[绘界采图] 无法初始化采集权限', e);
+});
 
 const captureScriptId='hui-click-capture';
-const captureFiles=['core.js','content.js'];
+const captureFiles=['core.js','list-core.js','content.js'];
 const captureStyles=['content.css'];
 let captureUpdates=Promise.resolve();
 function syncCaptureScripts({updateTabs=false}={}) {
   const request=captureUpdates.then(async()=>{
     const {enabled}=await chrome.storage.local.get('enabled');
     const registered=await chrome.scripting.getRegisteredContentScripts({ids:[captureScriptId]});
+    const definition={
+      id:captureScriptId,matches:['<all_urls>'],js:captureFiles,css:captureStyles,
+      runAt:'document_start',allFrames:true,persistAcrossSessions:true
+    };
     if(enabled===true && !registered.length) {
-      await chrome.scripting.registerContentScripts([{
-        id:captureScriptId,matches:['<all_urls>'],js:captureFiles,css:captureStyles,
-        runAt:'document_start',allFrames:true,persistAcrossSessions:true
-      }]);
+      await chrome.scripting.registerContentScripts([definition]);
+    } else if(enabled===true) {
+      // Keep an existing persisted registration in sync with changed files
+      // or match rules instead of silently reusing an old definition.
+      try { await chrome.scripting.updateContentScripts([definition]); }
+      catch {
+        await chrome.scripting.unregisterContentScripts({ids:[captureScriptId]});
+        await chrome.scripting.registerContentScripts([definition]);
+      }
     } else if(enabled!==true && registered.length) {
       await chrome.scripting.unregisterContentScripts({ids:[captureScriptId]});
     }
@@ -139,6 +151,49 @@ async function releaseTerminalBlob(id) {
   if (['complete','interrupted'].includes(item.state) && item.url.startsWith('blob:' + chrome.runtime.getURL(''))) await release(item.url);
   return true;
 }
+let clickTail = Promise.resolve();
+let clickPending = 0;
+// Clicks arrive faster than they can be decoded. Serialise them so a burst of
+// taps cannot hold several full-size bitmaps and canvases at the same time.
+function queueClick(work) {
+  if (clickPending >= 6) return Promise.reject(Error('点击下载排队过多，请等前面的图片保存完'));
+  clickPending++;
+  const run = clickTail.then(work, work).finally(()=>{ clickPending--; });
+  clickTail = run.then(()=>{}, ()=>{});
+  return run;
+}
+// The page follows one click by job id. Queueing is not a failure and must not
+// be reported as one, so terminal states are pushed instead of awaited.
+function notifyClick(sender, jobId, requestId, state, extra) {
+  const tabId = sender.tab?.id;
+  if (tabId === undefined) return;
+  try {
+    const options = Number.isInteger(sender.frameId) ? { frameId: sender.frameId } : {};
+    chrome.tabs.sendMessage(tabId, { type: 'CLICK_STATE', jobId, requestId, state, ...extra }, options).catch(() => {});
+  } catch { /* The tab may have closed before the image finished saving. */ }
+}
+async function clickDownload(image) {
+  let expired = false;
+  const work = (async () => {
+    const selected = await off('IMAGE', { entry:image, deadlineMs:12000 });
+    if (expired) { release(selected.url); throw new OperationTimeout('点击下载已放弃'); }
+    const stamp = new Date().toISOString().replace(/[-:T]/g,'').slice(0,14);
+    const ext = selected.ext === 'jpg' ? 'jpg' : 'png';
+    const filename = `绘界采图/点击下载/${stamp}-${crypto.randomUUID().slice(0,6)}.${ext}`;
+    let id;
+    try { id = await chrome.downloads.download({ url:selected.url, filename, conflictAction:'uniquify' }); }
+    catch (e) { release(selected.url); throw e; }
+    return { id, selected, ext };
+  })();
+  work.then(({id}) => { if (expired) releaseTerminalBlob(id).catch(report); }, () => {}).catch(report);
+  try {
+    const { id, selected, ext } = await within(work,18000,'图片处理或下载提交超时');
+    return result({ id, url:selected.url, width:selected.width, height:selected.height, ext });
+  } catch (e) {
+    expired = e instanceof OperationTimeout;
+    throw e;
+  }
+}
 function folder() {
   const d = new Date();
   const pad = n => String(n).padStart(2,'0');
@@ -151,6 +206,28 @@ async function command(m, sender) {
     return {enabled:enabled===true};
   }
   if (m.type.startsWith('MEMBER_')) return membership.command(m.type,m);
+  if (m.type === 'DOWNLOAD_CLICK') {
+    const { enabled } = await chrome.storage.local.get('enabled');
+    if (enabled !== true) throw Error('点击下载未开启');
+    if (!m.input || !C.url(sender.url)) throw Error('来源页面无效');
+    const image = C.capture(m.input, sender.url);
+    if (!image) throw Error('未找到图片链接');
+    // The verified candidate reader follows safe redirects, rejects
+    // local-network URLs, caps bytes/pixels, and keeps the largest valid
+    // candidate. The shared lane bounds decoding and releases late Blobs.
+    // A full queue must fail this click before it is acknowledged; otherwise
+    // the page would track a job that was never queued.
+    if (clickPending >= 6) throw Error('点击下载排队过多，请等前面的图片保存完');
+    const jobId = crypto.randomUUID();
+    const ahead = clickPending;
+    const requestId = typeof m.requestId === 'string' ? m.requestId : '';
+    const run = queueClick(() => { notifyClick(sender, jobId, requestId, 'working'); return clickDownload(image); });
+    run.then(
+      value => notifyClick(sender, jobId, requestId, 'saved', { ext: value.value?.ext || '' }),
+      error => notifyClick(sender, jobId, requestId, 'failed', { error: String(error?.message || error) })
+    ).catch(report);
+    return result({ jobId, requestId, ahead });
+  }
   await listReady;
   if (m.type.startsWith('LIST_')) return listCommand(m,sender);
   if (m.type === 'COLLECT') return transaction((s, storage) => {
@@ -302,7 +379,7 @@ chrome.webRequest.onHeadersReceived.addListener(details=>{
   const row=imageRedirects.get(details.url);
   if(!row || row.requestId!==details.requestId || row.expires<=Date.now()) return;
   const locations=details.responseHeaders?.filter(header=>header.name.toLowerCase()==='location') || [];
-  if(locations.length===1 && locations[0].value?.length<=2048) row.location=locations[0].value;
+  if(locations.length===1 && locations[0].value?.length<=8192) row.location=locations[0].value;
 },imageFetchFilter,['responseHeaders']);
 
 chrome.runtime.onMessage.addListener((m, sender, send) => {
@@ -325,7 +402,7 @@ chrome.runtime.onMessage.addListener((m, sender, send) => {
   }
   if (m?.target || typeof m?.type !== 'string' || sender.id !== chrome.runtime.id) return;
   const ui = [chrome.runtime.getURL('popup.html'), chrome.runtime.getURL('manager.html')].includes(sender.url?.split(/[?#]/)[0]);
-  if (['COLLECT','CAPTURE_STATUS'].includes(m.type) ? !sender.tab : ['LIST_ATTACH','LIST_SCAN','LIST_HEARTBEAT','LIST_SHOP_ATTACH','LIST_SHOP_SCAN'].includes(m.type) ? !sender.tab || sender.frameId !== 0 || sender.documentLifecycle && sender.documentLifecycle !== 'active' : !ui) return;
+  if (['COLLECT','CAPTURE_STATUS','DOWNLOAD_CLICK'].includes(m.type) ? !sender.tab : ['LIST_ATTACH','LIST_SCAN','LIST_HEARTBEAT','LIST_SHOP_ATTACH','LIST_SHOP_SCAN'].includes(m.type) ? !sender.tab || sender.frameId !== 0 || sender.documentLifecycle && sender.documentLifecycle !== 'active' : !ui) return;
   command(m, sender).then(value => send({ ok: true, ...value }), e => { report(e,m.type); send({ ok: false, error: e.message }); });
   return true;
 });
@@ -667,16 +744,16 @@ function kick() {
   running = true;
   (async () => { while (rerun) { rerun = false; await tick(); } })().catch(report).finally(() => { running = false; if (rerun) kick(); });
 }
-async function boot() {
+async function boot(updateTabs=false) {
   await captureReady;
-  await syncCaptureScripts().catch(e=>report(e,'注册收藏脚本'));
+  await syncCaptureScripts({updateTabs}).catch(e=>report(e,'注册收藏脚本'));
   if (!await chrome.alarms.get(ALARM)) await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
   reconcileSavedWorkbooks();
   kick();
 }
 chrome.alarms.onAlarm.addListener(a => { if (a.name === ALARM) { reconcileSavedWorkbooks(); kick(); } });
-chrome.runtime.onInstalled.addListener(() => boot().catch(report));
-chrome.runtime.onStartup.addListener(() => boot().catch(report));
+chrome.runtime.onInstalled.addListener(() => boot(true).catch(report));
+chrome.runtime.onStartup.addListener(() => boot(true).catch(report));
 chrome.downloads.onChanged.addListener(delta => {
   if(!(delta.state || delta.filename || delta.exists || delta.paused)) return;
   releaseTerminalBlob(delta.id).then(owned=>{

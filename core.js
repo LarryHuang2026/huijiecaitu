@@ -4,7 +4,7 @@
   const active = new Set(['preparing', 'submitting', 'downloading']);
   const defaultNumbering = Object.freeze({ prefix:'1hd-', start:1, digits:5 });
   function url(value, base) {
-    if (typeof value !== 'string' || !value.trim() || value.length > 2048) return '';
+    if (typeof value !== 'string' || !value.trim() || value.length > 8192) return '';
     try {
       const u = new URL(value, base);
       if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return '';
@@ -23,8 +23,14 @@
     const usable = value => value && value !== source && !/\.(?:html?|php)(?:\?|$)/i.test(value);
     const raw = (Array.isArray(input.candidates) ? input.candidates.slice(0, 24) : []).map(x => url(x, base)).filter(usable);
     const pex = [preview, ...raw].filter(usable).map(pexels).find(Boolean);
-    const candidates = [...new Set([...(pex ? [pex.original] : []), ...raw, preview].filter(usable))]
+    const candidates = [...new Set([...(pex ? [pex.original] : []), ...raw].filter(usable))]
       .filter(x => !pex || pexels(x)?.key === pex.key).slice(0, 8);
+    // The image the page actually shows is the last safe fallback. Keep a slot
+    // for it so guessed high-resolution URLs cannot crowd it out entirely.
+    if (usable(preview) && !candidates.includes(preview)) {
+      if (candidates.length >= 8) candidates.pop();
+      candidates.push(preview);
+    }
     if (!candidates.length) return null;
     const title = cleanTitle(input.title);
     return { key: pex?.key || candidates[0], candidates, preview: usable(preview) ? preview : candidates[0], title,
@@ -106,6 +112,11 @@
   function imageExt(b) {
     if (b.length >= 24 && [137,80,78,71,13,10,26,10].every((v,i) => b[i] === v) && b[12] === 73 && b[13] === 72 && b[14] === 68 && b[15] === 82) return 'png';
     if (b.length >= 4 && b[0] === 255 && b[1] === 216 && b[2] === 255) return 'jpg';
+    if (b.length >= 12 && b[0] === 82 && b[1] === 73 && b[2] === 70 && b[3] === 70 && b[8] === 87 && b[9] === 69 && b[10] === 66 && b[11] === 80) return 'webp';
+    if (b.length >= 12 && b[4] === 102 && b[5] === 116 && b[6] === 121 && b[7] === 112) {
+      const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+      if (brand === 'avif' || brand === 'avis') return 'avif';
+    }
     return '';
   }
   // Read the raster dimensions before decoding. JPEG metadata may precede
@@ -115,6 +126,18 @@
     if(ext==='png' && n>=24 && b[8]===0 && b[9]===0 && b[10]===0 && b[11]===13) {
       const view=new DataView(b.buffer,b.byteOffset,n);
       return [view.getUint32(16),view.getUint32(20)];
+    }
+    if(ext==='webp' && n>=30) {
+      if(b[12]===86 && b[13]===80 && b[14]===56 && b[15]===88) {
+        return [1+(b[24]|b[25]<<8|b[26]<<16), 1+(b[27]|b[28]<<8|b[29]<<16)];
+      }
+      if(b[12]===86 && b[13]===80 && b[14]===56 && b[15]===32 && b[23]===0x9d && b[24]===0x01 && b[25]===0x2a) {
+        return [b[26]|b[27]<<8, b[28]|b[29]<<8];
+      }
+      if(b[12]===86 && b[13]===80 && b[14]===56 && b[15]===76 && b[20]===0x2f) {
+        const bits=b[21]|b[22]<<8|b[23]<<16|b[24]<<24;
+        return [1+(bits&0x3fff), 1+((bits>>14)&0x3fff)];
+      }
     }
     if(ext!=='jpg') return null;
     for(let i=2;i<n;) {

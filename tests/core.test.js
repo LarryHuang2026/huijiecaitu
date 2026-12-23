@@ -76,10 +76,11 @@ test('browser confirmation excludes interrupted, missing and renamed images', ()
   assert.equal(C.resultOf({...actual,state:'interrupted'},expected).status,'failed');
   assert.equal(C.resultOf({...actual,state:'in_progress'},expected),null);
 });
-test('magic bytes exclude HTML and unsupported types; decoded separately by browser', () => {
+test('magic bytes exclude HTML; WebP/AVIF are recognized and converted to PNG separately', () => {
   assert.equal(C.imageExt(Buffer.from('<!doctype html>')),'');
   assert.equal(C.imageExt(Uint8Array.of(255,216,255,224)),'jpg');
-  assert.equal(C.imageExt(Buffer.from('524946460000000057454250','hex')),'');
+  assert.equal(C.imageExt(Buffer.from('524946460000000057454250','hex')),'webp');
+  assert.equal(C.imageExt(Buffer.from('000000146674797061766966','hex')),'avif');
   assert.equal(C.imageExt(Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001','hex')),'png');
 });
 test('raster dimensions come from PNG IHDR or a length-checked JPEG frame', () => {
